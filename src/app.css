@@ -1,0 +1,83 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ===== base custom do original (sobre o preflight do Tailwind) ===== */
+@layer base {
+  /* Fonte Circular (Spotify) */
+  @font-face {
+    font-family: Circular;
+    font-weight: 300;
+    src: url(https://cdn.jesteriruka.dev/fonts/Spotify-Circular-Light.woff2);
+  }
+  @font-face {
+    font-family: Circular;
+    src: url(https://cdn.jesteriruka.dev/fonts/Spotify-Circular-Book.woff2);
+  }
+  @font-face {
+    font-family: Circular;
+    font-weight: 600;
+    src: url(https://cdn.jesteriruka.dev/fonts/Spotify-Circular-Bold.woff2);
+  }
+
+  /* base rem = 15px; escala por resolução (FiveM roda em várias). Define o
+     tamanho de tudo que é rem (a cena, paddings, etc). */
+  html,
+  body {
+    height: 100%;
+  }
+  html {
+    font-size: 15px;
+    font-family: Circular, sans-serif;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  @media (max-width: 1360px) {
+    html { font-size: 10px; }
+  }
+  @media (min-width: 3500px) {
+    html { font-size: 30px; }
+  }
+
+  *:focus {
+    outline: none;
+  }
+}
+
+/* ===== utilitários custom ===== */
+@layer utilities {
+  /* grid centralizado (overlays/loading) */
+  .grid-center {
+    display: grid;
+    place-items: center;
+  }
+}
+
+/* esconde a scrollbar das áreas roláveis */
+.overflow-y-auto::-webkit-scrollbar {
+  display: none;
+}
+
+/* animação do coração (curtir) — usada via animate-[like_500ms] */
+@keyframes like {
+  0% { transform: scale(0.9); }
+  50% { transform: scale(1.1); }
+  100% { transform: scale(1); }
+}
+
+/* barra de volume (input range): track cinza + thumb verde (spotify-dark).
+   O Player pinta o gradiente verde/cinza via background-image inline. */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #303030;
+  border-radius: 1rem;
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background-color: #1db954;
+}
