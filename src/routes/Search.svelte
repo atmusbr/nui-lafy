@@ -1,6 +1,7 @@
 <script>
   export let params = {};
-  import { search } from '../lib/api.js';
+  import { search, playQueue } from '../lib/api.js';
+  import { busy } from '../lib/stores.js';
   import SongRow from '../components/SongRow.svelte';
 
   let query = '';
@@ -19,6 +20,11 @@
     if (e.key === 'Enter') {
       runSearch();
     }
+  }
+
+  function play(song) {
+    busy.set(true);
+    playQueue([song._id], false).finally(() => busy.set(false));
   }
 
   $: if (query) runSearch();
@@ -40,7 +46,7 @@
 {#if results.length}
   <ul class="space-y-5 p-5 flex-1 overflow-y-auto pb-40">
     {#each results as song (song._id)}
-      <SongRow {song} />
+      <SongRow {song} on:click={() => play(song)} />
     {/each}
   </ul>
 {/if}
