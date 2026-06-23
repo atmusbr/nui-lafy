@@ -1,7 +1,10 @@
 // Camada HTTP (axios) + endpoints. baseURL trocável p/ proxy (fallback).
 import axios from 'axios';
-import { get } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { errorMessage, lastPlayed, settings, currentSong, volume, isMuted, likes, seekReset } from './stores.js';
+
+export const loopMode    = writable(false);
+export const shuffleMode = writable(false);
 import { nui } from './nui.js';
 import { gameTimer, getDJ, setOnSongEnd, getCurrentTrackId, setCurrentTrackId } from './audio.js';
 
@@ -151,6 +154,112 @@ export function removeLike(id) {
   return setLike(id, false);
 }
 
+// estado da fila — módulo-level para que skipNext/skipPrev possam acessar
+let _queue = [];
+let _map = {};
+let _id = null;
+let _loop = 'off'; // 'off' | 'all' | 'one'
+let _shuffle = false;
+const _history = []; // músicas já tocadas (para skipPrev)
+
+export function toggleLoop() {
+  const next = _loop === 'off' ? 'all' : _loop === 'all' ? 'one' : 'off';
+  _loop = next;
+  loopMode.set(_loop);
+}
+
+export function toggleShuffle() {
+  _shuffle = !_shuffle;
+  shuffleMode.set(_shuffle);
+}
+
+// troca a faixa no servidor usando 'next' (ou 'play' como fallback) e atualiza currentSong
+async function _switchTo(song) {
+  const cur = get(currentSong);
+  const ok = await nui('server', 'next', song.url);
+  if (ok) {
+    currentSong.set({ ...song, mode: cur?.mode ?? 'radio', played_at: gameTimer() });
+  } else {
+    const vehicle = await nui('getVehicle');
+    const { mode: m, error } = await nui('server', 'play', vehicle, song.url, get(volume) / 100);
+    if (error) { errorMessage.set(error); return; }
+    currentSong.set({ ...song, mode: m, played_at: gameTimer() });
+  }
+}
+
+// avança para a próxima música da fila (chamável pelo botão ou pelo fim de faixa)
+export async function skipNext() {
+  const curSong = _map[_id];
+
+  // repeat-one: repete a mesma música sem avançar a fila
+  if (_loop === 'one' && curSong) {
+    await _switchTo(curSong);
+    return;
+  }
+
+  if (curSong) _history.push(curSong);
+
+  if (_shuffle && _queue.length > 1) {
+    const idx = Math.floor(Math.random() * _queue.length);
+    [_queue[0], _queue[idx]] = [_queue[idx], _queue[0]];
+  }
+
+  _id = _queue.shift();
+
+  if (_loop === 'all') {
+    if (_id) {
+      _queue.push(_id);
+    } else if (_history.length) {
+      // fila esgotada: reconstrói do histórico
+      const past = _history.map(s => s._id);
+      _history.length = 0;
+      _id = past.shift();
+      _queue = past;
+      if (_id) _queue.push(_id);
+    }
+  }
+
+  if (!_id) {
+    setCurrentTrackId(0);
+    // mantém a última música visível como "parada" em vez de sumir do NowPlaying
+    currentSong.update(s => s ? { ...s, paused_at: gameTimer() } : null);
+    return;
+  }
+
+  // garante dados no mapa (shuffle pode sortear música não pré-baixada)
+  let next = _map[_id];
+  if (!next) {
+    try {
+      const { data } = await retry(() => downloadSong(_id));
+      _map[data._id] = data;
+      next = data;
+    } catch { return; }
+  }
+
+  if (_queue[0] && !_map[_queue[0]]) {
+    retry(() => downloadSong(_queue[0])).then(({ data }) => { _map[data._id] = data; });
+  }
+  await _switchTo(next);
+}
+
+// volta para a música anterior (do histórico)
+export async function skipPrev() {
+  if (!_history.length) return;
+
+  // re-insere o current na frente da fila (removendo duplicata de loop, se houver)
+  if (_id) {
+    const dupIdx = _queue.lastIndexOf(_id);
+    if (dupIdx !== -1) _queue.splice(dupIdx, 1);
+    _queue.unshift(_id);
+  }
+
+  const prev = _history.pop();
+  _id = prev._id;
+  _map[_id] = prev;
+
+  await _switchTo(prev);
+}
+
 // fluxo de play (original: f2). Resolve as 2 próximas via POST download, decide
 // o modo (DJ / continuação via server/next / play|play_dj), seta a música atual,
 // e registra o callback de fim-de-música que avança a fila automaticamente.
@@ -159,21 +268,28 @@ export async function playQueue(queue = [], loop = false) {
     errorMessage.set('Não é possível tocar uma playlist vazia.');
     return;
   }
-  const map = {};
+  // reinicia estado de módulo para a nova fila
+  _queue = [...queue];
+  _loop = loop ? 'all' : 'off';
+  _shuffle = false;
+  _history.length = 0;
+  loopMode.set(_loop);
+  shuffleMode.set(false);
+
   try {
-    const { data } = await downloadBatch(queue.slice(0, 2));
-    Object.assign(map, Object.fromEntries(data.map(s => [s._id, s])));
+    const { data } = await downloadBatch(_queue.slice(0, 2));
+    Object.assign(_map, Object.fromEntries(data.map(s => [s._id, s])));
   } catch (e) {
     console.error(e.response ? 'HTTP Error: ' + e.response.status : 'Error without response');
     errorMessage.set('Não foi possível tocar esta música, se o problema persistir, contate o suporte.');
     return;
   }
   isMuted.set(false);
-  let id = queue.shift();
-  if (loop) queue.push(id);
+  _id = _queue.shift();
+  if (_loop === 'all') _queue.push(_id);
   const cur = get(currentSong);
   let mode = 'radio';
-  const song = map[id];
+  const song = _map[_id];
   const dj = getDJ();
   if (dj && cur?.mode == 'dj' && (await nui('server', 'next', song.url))) {
     mode = 'dj';
@@ -190,20 +306,10 @@ export async function playQueue(queue = [], loop = false) {
   currentSong.set({ ...song, mode, played_at: gameTimer(), paused_at: undefined });
   seekReset.set();
 
-  // f0: ao terminar a faixa atual, avança a fila (e pré-baixa a próxima)
+  // f0: ao terminar a faixa atual, avança a fila via skipNext
   setOnSongEnd(ended => {
-    if (ended.id !== getCurrentTrackId()) return;
-    console.log('Audio ended: ' + ended.id);
-    id = queue.shift();
-    if (loop) queue.push(id);
-    else if (!id) { setCurrentTrackId(0); currentSong.set(); return; }
-    const next = map[id];
-    if (queue[0]) {
-      retry(() => downloadSong(queue[0])).then(({ data }) => { map[data._id] = data; });
-    }
-    const cur2 = get(currentSong);
-    nui('server', 'next', next.url).then(ok => {
-      if (ok) currentSong.set({ ...next, mode: cur2.mode, played_at: gameTimer() });
-    });
+    const trackId = getCurrentTrackId();
+    if (trackId !== 0 && ended.id !== trackId) return;
+    skipNext();
   });
 }

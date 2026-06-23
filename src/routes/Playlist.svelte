@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { fly } from 'svelte/transition';
+  import { fly, scale } from 'svelte/transition';
   import { location } from 'svelte-spa-router';
   import {
     currentSong,
@@ -9,30 +9,30 @@
     playlists,
     busy
   } from '../lib/stores.js';
+  import { get } from 'svelte/store';
   import { loadPlaylist, pushHistory, playQueue, http } from '../lib/api.js';
   import Avatar from '../components/Avatar.svelte';
   import SongRow from '../components/SongRow.svelte';
+  import { imgError } from '../lib/placeholder.js';
 
   // params da rota (svelte-spa-router): params.playlist = id ou "liked"
   export let params;
 
-  // músicas já carregadas (resolvidas) — original: ctx[0]
   let songs = [];
-  // shuffle / loop dos controles — original: ctx[2] / ctx[3]
   let shuffle = false;
   let loop = false;
 
-  // resolve a playlist a partir do id da rota; "liked" => playlist virtual de curtidas
   function resolvePlaylist(id) {
     if (id === 'liked') {
-      return { _id: 'liked', name: 'Músicas Curtidas', type: 'LIKES', songs: $likes };
+      return { _id: 'liked', name: 'Músicas Curtidas', type: 'LIKES', songs: get(likes) };
     }
-    return $playlists.find((p) => p._id === id);
+    return get(playlists).find((p) => String(p._id) === String(id));
   }
 
-  // playlist atual desta tela
-  let playlist = resolvePlaylist(params.playlist);
-  currentPlaylist.set(playlist);
+  // playlist reativa aos params — atualiza se o router reutilizar o componente
+  $: playlist = resolvePlaylist(params?.playlist);
+  // sincroniza o store (usado por SongMenu, etc.) sem depender dele para renderizar
+  $: if (playlist) currentPlaylist.set(playlist);
 
   // overlay de edição aberto quando ?action=edit está na querystring — original: ctx[4]
   let editing =
@@ -69,9 +69,8 @@
     })();
   }
 
-  // botão principal de play: respeita o shuffle — original: F1r
   function playAll() {
-    const all = $currentPlaylist.songs;
+    const all = playlist.songs;
     if (shuffle) {
       play(all[Math.floor(Math.random() * all.length)], all);
     } else {
@@ -107,7 +106,7 @@
     const el = e.currentTarget;
     if (el.scrollTop >= el.scrollHeight - el.clientHeight) {
       busy.set(true);
-      loadPlaylist($currentPlaylist, songs.length)
+      loadPlaylist(playlist, songs.length)
         .then((res) => { songs = songs.concat(res.data); })
         .finally(() => busy.set(false));
     }
@@ -115,91 +114,134 @@
 
   onMount(() => {
     busy.set(true);
-    loadPlaylist($currentPlaylist)
+    loadPlaylist(playlist)
       .then((res) => { songs = res.data; })
       .finally(() => busy.set(false));
   });
 
-  onDestroy(() => currentPlaylist.set());
+  onDestroy(() => {
+    if (get(currentPlaylist)?._id === playlist._id) currentPlaylist.set();
+  });
 
-  // mantém apenas as músicas que ainda pertencem à playlist
+  // reativo ao store: roda quando SongMenu remove uma música ($currentPlaylist.songs = ...)
   $: if ($currentPlaylist) {
-    const ids = $currentPlaylist.songs;
-    songs = songs.filter((s) => ids.includes(s._id));
+    songs = songs.filter((s) => $currentPlaylist.songs.includes(s._id));
   }
 </script>
 
-<div class="p-5 pt-12">
-  {#if $currentPlaylist.type === 'LIKES'}
-    <Avatar class="h-32 w-32 text-5xl mx-auto mb-5" />
-  {:else}
-    <img
-      class="w-32 h-32 mx-auto mb-5"
-      src={$currentPlaylist.image_url}
-      alt=""
-      on:click={() => (editing = true)}
-    />
-  {/if}
+{#if playlist}
+<div class="absolute inset-0 overflow-y-auto {$currentSong ? 'pb-40' : 'pb-20'}" on:scroll={onScroll}>
 
-  <h1 class="font-bold text-center text-xl">{$currentPlaylist.name}</h1>
+  <!-- Header -->
+  <div class="relative">
+    {#if playlist.type === 'LIKES'}
+      <div class="w-full h-52 bg-gradient-to-br from-[#4131F4] to-[#C3F0D8] flex items-end p-5">
+        <i class="fas fa-heart text-5xl text-white drop-shadow-lg"></i>
+      </div>
+    {:else}
+      <img
+        class="w-full h-52 object-cover"
+        src={playlist.image_url}
+        alt=""
+        on:error={imgError}
+        on:click={() => (editing = true)}
+      />
+    {/if}
+    <div class="absolute inset-0 bg-gradient-to-b from-black/10 via-black/20 to-[#0f0f0f]"></div>
+    <button
+      class="absolute top-4 left-4 w-9 h-9 flex items-center justify-center rounded-full bg-black/40 hover:bg-black/60 transition-colors"
+      on:click={() => history.back()}
+    >
+      <i class="fas fa-arrow-left text-sm"></i>
+    </button>
+  </div>
 
-  {#if $currentPlaylist.songs.length > 0}
-    <div class="my-5 flex justify-end space-x-5">
-      <button on:click={() => (loop = !loop)}>
-        <i class="fal {loop ? 'text-spotify animate-[like_500ms]' : 'opacity-50'} text-2xl fa-repeat-alt"></i>
-      </button>
-      <button on:click={() => (shuffle = !shuffle)}>
-        <i class="fal {shuffle ? 'text-spotify animate-[like_500ms]' : 'opacity-50'} text-2xl fa-shuffle"></i>
-      </button>
-      <button class="bg-spotify-dark w-10 h-10 rounded-full" on:click={playAll}>
-        <i class="fas fa-play"></i>
-      </button>
-    </div>
-  {:else if $currentPlaylist.type !== 'LIKES'}
-    <div class="mt-8 text-center">
-      <h1 class="opacity-50 mb-4">Você não adicionou nenhuma música ainda</h1>
-      <a href="#/search" class="bg-black/50 rounded-full p-2 px-4">Adicionar músicas</a>
-    </div>
-  {:else}
-    <div class="mt-8 text-center">
-      <h1 class="opacity-50 mb-4">Você não curtiu nenhuma música ainda</h1>
-      <a href="#/search" class="bg-black/50 rounded-full p-2 px-4">Buscar músicas</a>
-    </div>
-  {/if}
+  <!-- Info + controles -->
+  <div class="px-5 pb-2">
+    <h1 class="text-2xl font-bold leading-tight">{playlist.name}</h1>
+    <p class="text-white/50 text-sm mt-1">{playlist.songs.length} músicas</p>
 
-  <ul
-    class="space-y-2 overflow-y-auto h-96 {$currentSong ? 'pb-36' : 'pb-16'} rounded"
-    on:scroll={onScroll}
-  >
+    {#if playlist.songs.length > 0}
+      <div class="mt-5 flex items-center justify-between">
+        <div class="flex gap-5">
+          <button on:click={() => (loop = !loop)}>
+            <i class="fal text-xl {loop ? 'text-spotify animate-[like_500ms]' : 'text-white/40'} fa-repeat-alt"></i>
+          </button>
+          <button on:click={() => (shuffle = !shuffle)}>
+            <i class="fal text-xl {shuffle ? 'text-spotify animate-[like_500ms]' : 'text-white/40'} fa-shuffle"></i>
+          </button>
+        </div>
+        <button
+          class="w-14 h-14 rounded-full bg-spotify flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+          style="box-shadow: 0 8px 24px rgba(30,215,96,0.35)"
+          on:click={playAll}
+        >
+          <i class="fas fa-play text-black text-lg ml-1"></i>
+        </button>
+      </div>
+    {:else if playlist.type !== 'LIKES'}
+      <div class="mt-8 text-center">
+        <p class="text-white/50 mb-4">Você não adicionou nenhuma música ainda</p>
+        <a href="#/search" class="bg-white/10 rounded-full py-2 px-5 text-sm">Adicionar músicas</a>
+      </div>
+    {:else}
+      <div class="mt-8 text-center">
+        <p class="text-white/50 mb-4">Você não curtiu nenhuma música ainda</p>
+        <a href="#/search" class="bg-white/10 rounded-full py-2 px-5 text-sm">Buscar músicas</a>
+      </div>
+    {/if}
+  </div>
+
+  <!-- Lista de músicas -->
+  <ul class="px-3 mt-2 space-y-1">
     {#each songs as song (song._id)}
-      <SongRow {song} on:click={() => play(song._id, $currentPlaylist.songs)} />
+      <SongRow {song} on:click={() => play(song._id, playlist.songs)} />
     {/each}
   </ul>
 </div>
 
 {#if editing}
   <div
-    class="absolute inset-0 bg-gradient-to-b from-neutral-500 to-black z-10 pt-32 flex flex-col items-center"
-    transition:fly={{ x: 300, duration: 500 }}
+    class="absolute inset-0 bg-black/60 backdrop-blur-sm z-10 flex items-center justify-center"
+    transition:fly={{ y: 0, duration: 150 }}
   >
-    <h1 class="font-bold">Editar playlist</h1>
-    <img class="w-32 h-32 mt-4 rounded" src={$currentPlaylist.image_url} alt="" />
-    <form class="w-64 mt-4 flex flex-col items-center" on:submit={save}>
-      <input
-        name="image_url"
-        value={$currentPlaylist.image_url}
-        placeholder="URL da Imagem"
-        class="border-b-[0.5px] border-black placeholder:text-white/20 w-full py-1 text-2xl bg-transparent text-center"
-      />
-      <input
-        name="name"
-        value={$currentPlaylist.name}
-        class="border-b-[0.5px] mt-4 border-black w-full py-1 underline text-2xl bg-transparent text-center"
-      />
-      <div class="flex justify-around w-48 text-xs mt-8">
-        <button type="button" class="text-neutral-400" on:click={() => (editing = false)}>CANCELAR</button>
-        <button class="text-spotify">SALVAR</button>
+    <div
+      class="bg-[#282828] rounded-2xl p-6 w-72 flex flex-col gap-5 shadow-2xl"
+      transition:scale={{ duration: 250, start: 0.92 }}
+    >
+      <div class="flex items-center gap-4">
+        <img class="w-16 h-16 rounded-xl object-cover" src={playlist.image_url} alt="" on:error={imgError} />
+        <div>
+          <h1 class="font-bold text-base">Editar playlist</h1>
+          <p class="text-white/50 text-xs mt-0.5">Altere nome ou capa</p>
+        </div>
       </div>
-    </form>
+
+      <form class="flex flex-col gap-3" on:submit={save}>
+        <input
+          name="image_url"
+          value={playlist.image_url}
+          placeholder="URL da capa"
+          class="bg-white/[0.08] border border-white/[0.1] rounded-xl px-4 py-2.5 w-full text-sm placeholder:text-white/30 focus:border-spotify transition-colors"
+        />
+        <input
+          name="name"
+          value={playlist.name}
+          placeholder="Nome da playlist"
+          class="bg-white/[0.08] border border-white/[0.1] rounded-xl px-4 py-2.5 w-full text-sm placeholder:text-white/30 focus:border-spotify transition-colors"
+        />
+        <div class="flex gap-3 mt-1">
+          <button
+            type="button"
+            class="flex-1 py-2.5 rounded-xl border border-white/[0.12] text-white/60 hover:bg-white/[0.06] transition-colors text-sm font-medium"
+            on:click={() => (editing = false)}
+          >Cancelar</button>
+          <button
+            class="flex-1 py-2.5 rounded-xl bg-spotify text-black font-bold text-sm hover:brightness-110 transition-all"
+          >Salvar</button>
+        </div>
+      </form>
+    </div>
   </div>
+{/if}
 {/if}

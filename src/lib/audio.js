@@ -24,6 +24,7 @@ export function getDJ() { return djId; }
 export function setOnSongEnd(fn) { onSongEnd = fn; } // f0
 export function getCurrentTrackId() { return currentId; }
 export function setCurrentTrackId(id) { currentId = id; }
+export function getCurrentDuration() { return sounds[currentId]?.audio?.duration ?? null; }
 
 // f3 — volume pela distância 3D + zona (água/interior/abafado) + mute/volume local
 export function computeVolume(s) {

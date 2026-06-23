@@ -34,7 +34,8 @@ function persistedArray(key) {
   return s;
 }
 
-export const currentSong    = writable(undefined); // ea
+export const currentSong      = writable(undefined); // ea
+export const showNowPlaying   = writable(false);
 export const seekReset       = writable(undefined); // e9 (pulso de reset do seek)
 // eb: música atualmente selecionada para o menu de opções (ContextMenu).
 // .set(song) abre o menu para essa música; .set() (sem argumento) fecha.

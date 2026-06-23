@@ -1,18 +1,17 @@
 <script>
   export let params = {};
   import { push } from 'svelte-spa-router';
-  import { fly } from 'svelte/transition';
-  import { likes, playlists } from '../lib/stores.js';
+  import { fly, scale, fade } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
+  import { likes, playlists, currentSong } from '../lib/stores.js';
   import { createPlaylist, deletePlaylist, pushHistory, playQueue } from '../lib/api.js';
+  import { imgError } from '../lib/placeholder.js';
   import Avatar from '../components/Avatar.svelte';
   import PlaylistItem from '../components/PlaylistItem.svelte';
 
-  // playlist selecionada (overlay de opções) — original: ctx[5]
   let selected = null;
-  // formulário de nova playlist (modal) — original: ctx[3]
   let creating = null;
 
-  // cria a nova playlist e a adiciona ao store (original: a74)
   async function create() {
     const res = await createPlaylist({
       name: creating.name,
@@ -22,14 +21,12 @@
     creating = null;
   }
 
-  // toca todas as músicas da playlist selecionada (original: F_V)
   async function play() {
     await pushHistory('PLAYLIST', selected._id);
     await playQueue(selected.songs.slice());
     selected = null;
   }
 
-  // exclui a playlist selecionada (original: Q03)
   async function remove() {
     playlists.update((list) => list.filter((p) => p._id !== selected?._id));
     await deletePlaylist(selected._id);
@@ -37,85 +34,148 @@
     selected = null;
   }
 
-  // abre o overlay de opções de uma playlist (original: ctx[11])
   function openMenu(playlist, event) {
     event.preventDefault();
     selected = playlist;
   }
 </script>
 
-<div class="flex items-center justify-between text-2xl p-5 pt-12">
-  <h1>Sua biblioteca</h1>
-  <button class="button" on:click={() => (creating = {})}>
-    <i class="far fa-plus"></i>
+<!-- Header -->
+<div class="flex items-center justify-between px-5 pt-10 pb-4">
+  <h1 class="text-2xl font-bold">Sua biblioteca</h1>
+  <button
+    class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+    on:click={() => (creating = {})}
+  >
+    <i class="far fa-plus text-lg"></i>
   </button>
 </div>
 
-<ul class="p-5 pt-0 pb-24 h-full overflow-y-auto space-y-2 rounded-3xl">
-  <!-- atalho fixo: Músicas Curtidas -->
-  <li class="flex items-center space-x-4">
-    <Avatar class=" from-[#4131F4] to-[#C3F0D8] grid-center" on:click={() => push('/playlists/liked')} />
+<!-- List -->
+<ul class="px-5 overflow-y-auto flex-1 space-y-1 {$currentSong ? 'pb-40' : 'pb-24'}">
+  <li
+    class="flex items-center gap-3 rounded-xl hover:bg-white/[0.06] px-2 -mx-2 py-1 cursor-pointer transition-colors"
+    on:click={() => push('/playlists/liked')}
+  >
+    <Avatar class="from-[#4131F4] to-[#C3F0D8] grid-center rounded-lg flex-shrink-0" />
     <div>
-      <h1 class="text-base">Músicas Curtidas</h1>
-      <p class="text-xs opacity-50">Playlist • {$likes.length} músicas</p>
+      <h1 class="text-sm font-medium">Músicas Curtidas</h1>
+      <p class="text-xs text-white/50 mt-0.5">Playlist • {$likes.length} músicas</p>
     </div>
   </li>
 
   {#each $playlists as playlist (playlist._id)}
     <PlaylistItem {playlist} on:menu={(e) => openMenu(playlist, e.detail)} />
   {/each}
+
+  {#if $playlists.length === 0}
+    <li class="flex flex-col items-center justify-center py-14 text-center">
+      <div class="w-16 h-16 rounded-full bg-white/[0.06] flex items-center justify-center mb-4">
+        <i class="fal fa-rectangle-vertical-history text-2xl text-white/30"></i>
+      </div>
+      <h1 class="text-sm font-medium text-white/60">Nenhuma playlist ainda</h1>
+      <p class="text-xs text-white/30 mt-1">Toque em + para criar sua primeira playlist</p>
+    </li>
+  {/if}
 </ul>
 
-<!-- modal: criar playlist -->
+<!-- Modal: criar playlist -->
 {#if creating}
   <div
-    class="absolute inset-0 bg-gradient-to-b from-neutral-500 to-black z-10 pt-32 flex flex-col items-center"
-    transition:fly={{ x: 300, duration: 500 }}
+    class="absolute inset-0 bg-black/60 backdrop-blur-sm z-10 flex items-center justify-center"
+    transition:fade={{ duration: 150 }}
+    on:click|self={() => (creating = null)}
   >
-    <h1 class="font-bold">Dê um nome para sua playlist.</h1>
-    <div class="w-64 mt-4">
+    <div
+      class="bg-[#282828] rounded-2xl p-6 w-72 flex flex-col gap-5 shadow-2xl"
+      transition:scale={{ duration: 250, easing: cubicOut, start: 0.92 }}
+    >
+      <div>
+        <h1 class="text-lg font-bold">Nova playlist</h1>
+        <p class="text-white/50 text-sm mt-1">Dê um nome para identificar sua playlist.</p>
+      </div>
+
       <input
-        class="border-b-[0.5px] border-black w-full py-1 underline text-2xl bg-transparent text-center"
+        class="bg-white/[0.08] border border-white/[0.1] rounded-xl px-4 py-3 w-full text-center text-base placeholder:text-white/30 focus:border-spotify focus:bg-white/[0.12] transition-colors"
+        placeholder="Nome da playlist"
         bind:value={creating.name}
+        on:keydown={e => e.key === 'Enter' && create()}
       />
-    </div>
-    <div class="flex justify-around w-48 text-xs mt-8">
-      <button class="text-neutral-400" on:click={() => (creating = null)}>CANCELAR</button>
-      <button class="text-spotify" on:click={create}>CRIAR</button>
+
+      <div class="flex gap-3">
+        <button
+          class="flex-1 py-2.5 rounded-xl border border-white/[0.12] text-white/60 hover:bg-white/[0.06] transition-colors text-sm font-medium"
+          on:click={() => (creating = null)}
+        >Cancelar</button>
+        <button
+          class="flex-1 py-2.5 rounded-xl bg-spotify text-black font-bold text-sm hover:brightness-110 transition-all disabled:opacity-40"
+          disabled={!creating.name?.trim()}
+          on:click={create}
+        >Criar</button>
+      </div>
     </div>
   </div>
 {/if}
 
-<!-- overlay: opções da playlist -->
+<!-- Bottom sheet: opções da playlist -->
 {#if selected}
   <div
-    class="absolute inset-0 bg-black z-20 pt-12 flex flex-col items-center"
-    transition:fly={{ y: 300, duration: 500 }}
+    class="absolute inset-0 bg-black/60 z-20"
+    transition:fade={{ duration: 200 }}
+    on:click={() => (selected = null)}
+  ></div>
+
+  <div
+    class="absolute bottom-0 inset-x-0 z-30 bg-[#282828] rounded-t-2xl overflow-hidden"
+    transition:fly={{ y: 300, duration: 300, easing: cubicOut }}
   >
-    <div class="absolute top-5 inset-x-5 flex">
-      <button class="opacity-50" on:click={() => (selected = null)}>
-        <i class="fas fa-arrow-left"></i>
+    <!-- Header da sheet -->
+    <div class="flex items-center gap-3 px-4 py-4 border-b border-white/[0.06]">
+      <img
+        class="w-12 h-12 rounded-lg object-cover flex-shrink-0"
+        src={selected.image_url}
+        alt={selected.name}
+        on:error={imgError}
+      />
+      <div class="min-w-0">
+        <h1 class="font-semibold text-sm truncate">{selected.name}</h1>
+        <p class="text-white/50 text-xs mt-0.5">{selected.songs.length} músicas</p>
+      </div>
+      <button
+        class="ml-auto w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0"
+        on:click={() => (selected = null)}
+      >
+        <i class="fas fa-times text-white/50 text-sm"></i>
       </button>
-      <h1 class="absolute inset-x-20 font-bold text-center">Playlist</h1>
     </div>
-    <h1>{selected.name}</h1>
-    <img class="w-32 h-32 mt-4 rounded" src={selected.image_url} alt="" />
-    <ul class="flex flex-col w-full space-y-3 mt-5 px-10 overflow-y-auto">
-      <li on:click={play}>
-        <i class="far fa-play mr-4 opacity-50"></i>Tocar esta Playlist
+
+    <!-- Ações -->
+    <ul class="py-2 pb-6">
+      <li
+        class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors"
+        on:click={play}
+      >
+        <i class="far fa-play text-lg w-5 text-center text-white/60"></i>
+        <span class="text-sm">Tocar esta Playlist</span>
       </li>
-      <a href="#/playlists/{selected._id}">
-        <li>
-          <i class="fal fa-music mr-4 opacity-50"></i>Ver esta Playlist
+      <a href="#/playlists/{selected._id}" on:click={() => (selected = null)}>
+        <li class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors">
+          <i class="fal fa-list-music text-lg w-5 text-center text-white/60"></i>
+          <span class="text-sm">Ver esta Playlist</span>
         </li>
       </a>
-      <a href="#/playlists/{selected._id}?action=edit">
-        <li>
-          <i class="fal fa-pen-alt mr-4 opacity-50"></i>Editar esta Playlist
+      <a href="#/playlists/{selected._id}?action=edit" on:click={() => (selected = null)}>
+        <li class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors">
+          <i class="fal fa-pen-alt text-lg w-5 text-center text-white/60"></i>
+          <span class="text-sm">Editar esta Playlist</span>
         </li>
       </a>
-      <li on:click={remove}>
-        <i class="far fa-minus-circle mr-4 opacity-50"></i>Excluir esta Playlist
+      <li
+        class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors"
+        on:click={remove}
+      >
+        <i class="far fa-trash-alt text-lg w-5 text-center text-red-400/70"></i>
+        <span class="text-sm text-red-400/80">Excluir esta Playlist</span>
       </li>
     </ul>
   </div>

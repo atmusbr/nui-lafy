@@ -1,30 +1,21 @@
 <script>
-  // NOTA: o bruto (gx_N7r) NÃO é um "item de playlist", e sim o MENU/MODAL DE
-  // OPÇÕES de uma música: curtir, adicionar à playlist e (quando aplicável)
-  // remover da playlist atual. Mantém-se o nome de arquivo da tabela, mas o
-  // papel segue o bruto.
-  import { fly } from 'svelte/transition';
+  import { fly, fade } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import { contextMenu, currentPlaylist, playlistTick, likes, playlists } from '../lib/stores.js';
   import { http, toggleLike } from '../lib/api.js';
+  import { imgError } from '../lib/placeholder.js';
 
-  // música alvo do menu vem do store global (SongRow faz contextMenu.set(song))
   $: song = $contextMenu;
 
-  // submenu "Adicionar à Playlist" aberto?
   let addOpen = false;
 
   $: isLiked = ($likes || []).includes(song?._id);
 
-  // fecha o menu
   const close = () => { addOpen = false; contextMenu.set(); };
-
   const openAdd = () => (addOpen = true);
   const closeAdd = () => (addOpen = false);
-
-  // curtir / descurtir
   const like = () => toggleLike(song);
 
-  // adiciona a música a uma playlist (pula se já estiver lá)
   async function addToPlaylist(playlist) {
     if (playlist.songs.includes(song._id)) return;
     await http.post('playlists/' + playlist._id + '/' + song._id);
@@ -33,7 +24,6 @@
     close();
   }
 
-  // remove a música da playlist atual (ou descurte, se for a lista de curtidas)
   async function removeFromPlaylist() {
     if ($currentPlaylist.type === 'LIKES') {
       await toggleLike(song);
@@ -47,67 +37,97 @@
 </script>
 
 {#if song}
-<div
-  class="absolute inset-0 bg-black z-10 pt-32 flex flex-col items-center"
-  transition:fly={{ y: 300, duration: 500 }}
->
-  <img class="w-24 h-24 mb-2" src={song.image_url} alt={song.name} />
-  <h1 class="text-xl text-center font-medium">{song.name}</h1>
-  <h3 class="text-xs opacity-50">{song.author}</h3>
-
-  <button class="absolute top-5 right-5 opacity-50" on:click={close}>
-    <i class="fas fa-times" />
-  </button>
-
-  <ul class="flex flex-col w-full space-y-3 mt-5 px-10">
-    <li on:click={like}>
-      <i
-        class="{isLiked ? 'fas text-spotify' : 'far opacity-50'} fa-heart animate-[like_500ms] mr-4"
-      />
-      {isLiked ? 'Curtida' : 'Curtir'}
-    </li>
-
-    <li on:click={openAdd}>
-      <i class="far fa-music mr-4 opacity-50" />
-      Adicionar à Playlist
-    </li>
-
-    {#if $currentPlaylist && $currentPlaylist.songs.includes(song._id)}
-      <li on:click={removeFromPlaylist}>
-        <i class="far fa-minus-circle mr-4 opacity-50" />
-        Remover desta Playlist
-      </li>
-    {/if}
-  </ul>
-</div>
-
-{#if addOpen}
+  <!-- Backdrop -->
   <div
-    class="absolute inset-0 bg-black z-20 pt-12 flex flex-col items-center"
-    transition:fly={{ y: 300, duration: 500 }}
+    class="absolute inset-0 bg-black/60 z-20"
+    transition:fade={{ duration: 200 }}
+    on:click={close}
+  ></div>
+
+  <!-- Bottom sheet -->
+  <div
+    class="absolute bottom-0 inset-x-0 z-30 bg-[#282828] rounded-t-2xl overflow-hidden"
+    transition:fly={{ y: 300, duration: 300, easing: cubicOut }}
   >
-    <div class="absolute top-5 inset-x-5 flex">
-      <button class="opacity-50" on:click={closeAdd}>
-        <i class="fas fa-arrow-left" />
+    <!-- Song info header -->
+    <div class="flex items-center gap-3 px-4 py-4 border-b border-white/[0.06]">
+      <img
+        class="w-12 h-12 rounded-lg object-cover flex-shrink-0"
+        src={song.image_url}
+        alt={song.name}
+        on:error={imgError}
+      />
+      <div class="min-w-0">
+        <h1 class="font-semibold text-sm truncate">{song.name}</h1>
+        <p class="text-white/50 text-xs truncate mt-0.5">{song.author}</p>
+      </div>
+      <button class="ml-auto w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors flex-shrink-0" on:click={close}>
+        <i class="fas fa-times text-white/50 text-sm"></i>
       </button>
-      <h1 class="absolute inset-x-20 font-bold text-center">Adicionar à Playlist</h1>
     </div>
 
-    <ul class="flex flex-col w-full space-y-3 mt-5 px-10 overflow-y-auto">
-      {#each $playlists as playlist}
-        <li class="flex items-center space-x-3" on:click={() => addToPlaylist(playlist)}>
-          <img
-            class="w-12"
-            src={playlist.image_url ?? 'https://picsum.photos/200'}
-            alt={playlist.name}
-          />
-          <div>
-            <h1>{playlist.name}</h1>
-            <h3 class="opacity-50 text-xs">Playlist • {playlist.songs.length} músicas</h3>
-          </div>
+    <!-- Actions -->
+    <ul class="py-2 pb-6">
+      <li
+        class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors"
+        on:click={like}
+      >
+        <i class="text-lg w-5 text-center {isLiked ? 'fas text-spotify' : 'far text-white/60'} fa-heart animate-[like_500ms]"></i>
+        <span class="text-sm {isLiked ? 'text-spotify' : ''}">{isLiked ? 'Curtida' : 'Curtir'}</span>
+      </li>
+
+      <li
+        class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors"
+        on:click={openAdd}
+      >
+        <i class="far fa-plus-circle text-lg w-5 text-center text-white/60"></i>
+        <span class="text-sm">Adicionar à Playlist</span>
+      </li>
+
+      {#if $currentPlaylist && $currentPlaylist.songs.includes(song._id)}
+        <li
+          class="flex items-center gap-4 px-5 py-3.5 hover:bg-white/[0.06] cursor-pointer transition-colors"
+          on:click={removeFromPlaylist}
+        >
+          <i class="far fa-minus-circle text-lg w-5 text-center text-white/60"></i>
+          <span class="text-sm">Remover desta Playlist</span>
         </li>
-      {/each}
+      {/if}
     </ul>
   </div>
-{/if}
+
+  <!-- Add to Playlist sub-sheet -->
+  {#if addOpen}
+    <div
+      class="absolute bottom-0 inset-x-0 z-40 bg-[#282828] rounded-t-2xl overflow-hidden"
+      transition:fly={{ y: 300, duration: 300, easing: cubicOut }}
+    >
+      <div class="flex items-center gap-3 px-4 py-4 border-b border-white/[0.06]">
+        <button class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors" on:click={closeAdd}>
+          <i class="fas fa-arrow-left text-sm text-white/60"></i>
+        </button>
+        <h1 class="font-semibold text-sm">Adicionar à Playlist</h1>
+      </div>
+
+      <ul class="py-2 pb-6 overflow-y-auto max-h-64">
+        {#each $playlists as playlist}
+          <li
+            class="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.06] cursor-pointer transition-colors"
+            on:click={() => addToPlaylist(playlist)}
+          >
+            <img
+              class="w-11 h-11 rounded-lg object-cover flex-shrink-0"
+              src={playlist.image_url}
+              alt={playlist.name}
+              on:error={imgError}
+            />
+            <div class="min-w-0">
+              <h1 class="text-sm truncate">{playlist.name}</h1>
+              <p class="text-white/50 text-xs mt-0.5">Playlist • {playlist.songs.length} músicas</p>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 {/if}

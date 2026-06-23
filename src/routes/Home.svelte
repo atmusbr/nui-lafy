@@ -12,40 +12,30 @@
     busy,
   } from '../lib/stores.js';
   import { getSongs, pushHistory, playQueue } from '../lib/api.js';
+  import { imgError } from '../lib/placeholder.js';
   import Avatar from '../components/Avatar.svelte';
 
-  // svelte-spa-router injeta `params` em todo componente de rota
   export let params = {};
 
-  // Saudação dinâmica pela hora atual.
   const hour = new Date().getHours();
   let greeting = 'Bom dia';
   if (hour >= 12 && hour <= 18) greeting = 'Boa tarde';
   else if (hour < 5 || hour > 18) greeting = 'Boa noite';
 
-  // Resolve o histórico ($lastPlayed) em itens "tocados recentemente",
-  // anexando a playlist/música correspondente em `embed`.
   async function buildRecent(history) {
-    const songIds = history
-      .filter(h => h.type === 'SONG')
-      .map(h => h.id);
+    const songIds = history.filter(h => h.type === 'SONG').map(h => h.id);
     const songs = await getSongs(songIds);
 
     return history
       .map(item => {
         if (item.type === 'PLAYLIST') {
           item.embed =
-            $playlists.find(p => p._id == item.id) ?? {
-              _id: 'liked',
-              name: 'Músicas Curtidas',
-              songs: $likes,
-            };
+            $playlists.find(p => p._id == item.id) ??
+            { _id: 'liked', name: 'Músicas Curtidas', songs: $likes };
         } else {
           item.embed = songs.data.find(s => s._id == item.id);
           if (item.embed) {
-            item.embed.name = item.embed.name
-              .replace(/\([^)]*\)/, "")
-              .trim();
+            item.embed.name = item.embed.name.replace(/\([^)]*\)/, '').trim();
             if ($settings.paranoia) item.embed.image_url = '';
           }
         }
@@ -58,13 +48,10 @@
     Array.isArray($lastPlayed) ? JSON.parse(JSON.stringify($lastPlayed)) : []
   );
 
-  function toggleMute() {
-    isMuted.set(!$isMuted);
-  }
+  function toggleMute() { isMuted.set(!$isMuted); }
 
   function play(item) {
-    const ids =
-      item.type === 'PLAYLIST' ? item.embed.songs.slice() : [item.id];
+    const ids = item.type === 'PLAYLIST' ? item.embed.songs.slice() : [item.id];
     (async () => {
       while ($busy) await new Promise(r => setTimeout(r, 50));
       busy.set(true);
@@ -79,85 +66,100 @@
   }
 
   function isActive(item) {
-    return (
-      $currentSong?._id == item.id || $seekReset?._id == item.id
-    );
+    return $currentSong?._id == item.id || $seekReset?._id == item.id;
   }
 </script>
 
 <div
-  class="p-5 pt-6 h-full overflow-y-auto pb-24"
-  style="background-image: linear-gradient(170deg, rgba(67, 56, 202, 0.8), #0f0f0f 20%)"
+  class="h-full overflow-y-auto flex flex-col {$currentSong ? 'pb-40' : 'pb-24'}"
+  style="background-image: linear-gradient(180deg, rgba(67,56,202,0.65) 0%, rgba(15,15,15,0) 40%)"
 >
   {#if $playerPos.interior === 'blocked'}
-    <p class="bg-red-600/50 text-red-300 p-4 rounded-xl mb-5">
-      Na área em que você se encontra, não é possível tocar ou escutar músicas.
+    <p class="bg-red-600/40 text-red-300 mx-4 mt-4 p-3 rounded-xl text-sm">
+      Na área em que você se encontra, não é possível tocar músicas.
     </p>
   {/if}
 
-  <div class="flex justify-between">
-    <h1 class="text-2xl font-bold">{greeting}</h1>
-    <button on:click={toggleMute}>
-      <i class="fal w-6 {$isMuted ? 'fa-volume-slash' : 'fa-volume'}"></i>
+  <!-- Greeting -->
+  <div class="flex items-center justify-between px-5 pt-10 pb-5">
+    <h1 class="text-2xl font-bold tracking-tight">{greeting}</h1>
+    <button
+      class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+      on:click={toggleMute}
+    >
+      <i class="fal text-lg {$isMuted ? 'fa-volume-slash text-white/40' : 'fa-volume'}"></i>
     </button>
   </div>
 
-  <div class="mt-5">
-    <ul class="grid gap-3 grid-cols-2 text-sm">
-      <a href="/playlists/liked" use:link>
-        <li class="flex items-center space-x-3">
-          <Avatar class="rounded" />
-          <h1>Músicas Curtidas</h1>
+  <!-- Quick access -->
+  <div class="px-4">
+    <ul class="grid grid-cols-2 gap-2">
+      <a href="/playlists/liked" use:link class="contents">
+        <li class="flex items-center gap-0 bg-white/[0.1] rounded-xl overflow-hidden h-[3.25rem] hover:bg-white/[0.16] transition-colors cursor-pointer">
+          <Avatar class="flex-shrink-0 h-full" />
+          <span class="font-semibold text-sm truncate px-3">Curtidas</span>
         </li>
       </a>
 
       {#each $playlists.slice(0, 5) as playlist (playlist._id)}
-        <a href="/playlists/{playlist._id}" use:link>
-          <li class="flex items-center space-x-3">
+        <a href="/playlists/{playlist._id}" use:link class="contents">
+          <li class="flex items-center bg-white/[0.1] rounded-xl overflow-hidden h-[3.25rem] hover:bg-white/[0.16] transition-colors cursor-pointer">
             <img
-              src="https://picsum.photos/200?v={playlist._id}"
+              src={playlist.image_url}
               alt=""
-              class="w-12 h-12 rounded flex-shrink-0"
+              class="w-[3.25rem] h-[3.25rem] flex-shrink-0 object-cover"
+              on:error={imgError}
             />
-            <h1 class="overflow-ellipsis overflow-hidden">{playlist.name}</h1>
+            <span class="font-semibold text-sm truncate px-3">{playlist.name}</span>
           </li>
         </a>
       {/each}
     </ul>
   </div>
 
-  <div class="mt-5">
-    <h1 class="text-2xl font-bold mb-5">Tocadas recentemente</h1>
+  <!-- Recently played -->
+  <div class="mt-7 px-5 flex-1 flex flex-col">
+    <h2 class="text-xs font-bold text-white/50 uppercase tracking-widest mb-3">
+      Tocadas recentemente
+    </h2>
+
     {#await recent then items}
       {#if items.length}
-        <ul class="grid gap-3 grid-cols-2 text-sm">
+        <ul class="space-y-0.5">
           {#each items as item (item.id)}
             <li
-              class="flex items-center space-x-3"
+              class="flex items-center gap-3 rounded-xl hover:bg-white/[0.07] active:bg-white/[0.1] cursor-pointer transition-colors px-2 py-2"
               on:click={() => play(item)}
             >
               {#if item.embed._id === 'liked'}
-                <Avatar class="rounded flex-shrink-0" />
+                <Avatar class="w-14 h-14 flex-shrink-0 rounded-lg" />
               {:else}
                 <img
                   src={item.embed.image_url}
                   alt=""
-                  class="w-12 h-12 rounded flex-shrink-0"
+                  class="w-14 h-14 flex-shrink-0 rounded-lg object-cover"
+                  on:error={imgError}
                 />
               {/if}
-              <h1
-                class="overflow-ellipsis overflow-hidden {isActive(item)
-                  ? 'text-spotify'
-                  : ''}"
-              >
-                {item.embed.name}
-              </h1>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium truncate {isActive(item) ? 'text-spotify' : ''}">
+                  {item.embed.name}
+                </p>
+                <p class="text-xs text-white/40 mt-0.5">
+                  {item.type === 'PLAYLIST' ? 'Playlist' : 'Música'}
+                </p>
+              </div>
+              {#if isActive(item)}
+                <i class="fas fa-volume-up text-spotify text-xs mr-1 flex-shrink-0 animate-pulse"></i>
+              {/if}
             </li>
           {/each}
         </ul>
       {:else}
-        <div class="text-center">
-          <i class="fal fa-history text-8xl opacity-25"></i>
+        <div class="flex-1 flex flex-col items-center justify-center text-center pb-8">
+          <i class="fal fa-history text-5xl text-white/[0.12] mb-3"></i>
+          <p class="text-white/30 text-sm">Nada por aqui ainda</p>
+          <p class="text-white/20 text-xs mt-1">Toque alguma música para aparecer aqui</p>
         </div>
       {/if}
     {/await}
