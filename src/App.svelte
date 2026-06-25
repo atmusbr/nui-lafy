@@ -70,11 +70,11 @@
 
 {#if visible}
   <div
-    class="fixed bottom-8 right-8 w-[25rem] h-[45rem] rounded-3xl overflow-hidden text-white ring-1 ring-white/[0.07]"
-    style="box-shadow: 0 30px 80px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.04) inset"
+    class="fixed bottom-8 right-8 w-[25rem] h-[45rem] rounded-3xl overflow-hidden text-white"
+    style="box-shadow: 0 32px 80px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.06) inset"
     transition:fly={{ y: 400, duration: 350, easing: cubicOut }}
   >
-    <div class="w-full h-full flex flex-col relative overflow-hidden" style="background: radial-gradient(ellipse at 50% 0%, #1a1a2e 0%, #0f0f0f 60%)">
+    <div class="w-full h-full flex flex-col relative overflow-hidden bg-[#0a0a0a]">
       {#key $location}
         <div
           class="absolute inset-0 overflow-hidden"
@@ -101,27 +101,27 @@
         {@const homeActive    = $location === '/home'}
         {@const searchActive  = $location.startsWith('/search')}
         {@const libActive     = $location.startsWith('/library') || $location.startsWith('/playlists')}
-        <nav class="absolute bottom-0 inset-x-0 h-20 bg-[#0f0f0f] border-t border-white/[0.06]">
-          <ul class="grid grid-cols-3 h-full text-[11px]">
+        <nav class="absolute bottom-0 inset-x-0 h-[4.5rem] bg-[#0a0a0a] border-t border-white/[0.07]">
+          <ul class="grid grid-cols-3 h-full text-[10px]">
             <li class="relative">
-              <a href="#/home" class="h-full flex flex-col items-center justify-center gap-1.5 transition-colors {homeActive ? 'text-white' : 'text-white/40'}">
-                {#if homeActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2px] bg-white rounded-full" in:fade={{ duration: 150 }}></span>{/if}
-                <i class="fa{homeActive ? 's' : 'l'} fa-home text-[1.35rem]"></i>
-                <span>Início</span>
+              <a href="#/home" class="h-full flex flex-col items-center justify-center gap-1 transition-colors {homeActive ? 'text-white' : 'text-white/35'}">
+                {#if homeActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2px] bg-spotify rounded-full" in:fade={{ duration: 150 }}></span>{/if}
+                <i class="fa{homeActive ? 's' : 'l'} fa-home text-xl"></i>
+                <span class="font-medium">Início</span>
               </a>
             </li>
             <li class="relative">
-              <a href="#/search" class="h-full flex flex-col items-center justify-center gap-1.5 transition-colors {searchActive ? 'text-white' : 'text-white/40'}">
-                {#if searchActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2px] bg-white rounded-full" in:fade={{ duration: 150 }}></span>{/if}
-                <i class="fa{searchActive ? 's' : 'l'} fa-search text-[1.35rem]"></i>
-                <span>Buscar</span>
+              <a href="#/search" class="h-full flex flex-col items-center justify-center gap-1 transition-colors {searchActive ? 'text-white' : 'text-white/35'}">
+                {#if searchActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2px] bg-spotify rounded-full" in:fade={{ duration: 150 }}></span>{/if}
+                <i class="fa{searchActive ? 's' : 'l'} fa-search text-xl"></i>
+                <span class="font-medium">Buscar</span>
               </a>
             </li>
             <li class="relative">
-              <a href="#/library" class="h-full flex flex-col items-center justify-center gap-1.5 transition-colors {libActive ? 'text-white' : 'text-white/40'}">
-                {#if libActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2px] bg-white rounded-full" in:fade={{ duration: 150 }}></span>{/if}
-                <i class="fa{libActive ? 's' : 'l'} fa-rectangle-vertical-history text-[1.35rem]"></i>
-                <span>Biblioteca</span>
+              <a href="#/library" class="h-full flex flex-col items-center justify-center gap-1 transition-colors {libActive ? 'text-white' : 'text-white/35'}">
+                {#if libActive}<span class="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2px] bg-spotify rounded-full" in:fade={{ duration: 150 }}></span>{/if}
+                <i class="fa{libActive ? 's' : 'l'} fa-rectangle-vertical-history text-xl"></i>
+                <span class="font-medium">Biblioteca</span>
               </a>
             </li>
           </ul>

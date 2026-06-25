@@ -3,11 +3,12 @@
   import { get } from 'svelte/store';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { currentSong, volume, likes, errorMessage, showNowPlaying } from '../lib/stores.js';
+  import { currentSong, volume, likes, errorMessage, showNowPlaying, accentColor, queueSongs } from '../lib/stores.js';
   import { toggleLike, skipNext, skipPrev, toggleLoop, toggleShuffle, loopMode, shuffleMode } from '../lib/api.js';
   import { nui } from '../lib/nui.js';
   import { gameTimer, getCurrentDuration } from '../lib/audio.js';
   import { imgError } from '../lib/placeholder.js';
+  import Marquee from '../components/Marquee.svelte';
 
   let progress = 0;
   let elapsedSec = 0;
@@ -72,21 +73,20 @@
     }
   }
 
-  let volTimer;
   $: volRatio = (Number($volume) - 1) / (100 - 1);
   $: volStyle =
     'background-image: -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(' +
     volRatio + ', #1ed760), color-stop(' + volRatio + ', #303030));';
 
-  function onVolumeInput(e) {
-    const val = Number(e.currentTarget.value);
-    clearTimeout(volTimer);
-    volTimer = setTimeout(() => nui('server', 'setVolume', val / 100), 200);
+  function onVolumeChange(e) {
+    nui('server', 'setVolume', Number(e.currentTarget.value) / 100);
   }
 
   // cor dominante do álbum — extraída via canvas para os efeitos reativos
   let accentR = 60, accentG = 60, accentB = 100;
   $: accent = `${accentR}, ${accentG}, ${accentB}`;
+
+  let showQueue = false;
 
   function extractColor(url) {
     if (!url) return;
@@ -108,7 +108,10 @@
           if (mx === 0 || (mx - mn) / mx < 0.18) continue; // descarta cinzas
           r += px[i]; g += px[i+1]; b += px[i+2]; n++;
         }
-        if (n > 0) { accentR = Math.round(r/n); accentG = Math.round(g/n); accentB = Math.round(b/n); }
+        if (n > 0) {
+          accentR = Math.round(r/n); accentG = Math.round(g/n); accentB = Math.round(b/n);
+          accentColor.set({ r: accentR, g: accentG, b: accentB });
+        }
       } catch (_) {}
     };
     img.onerror = () => {};
@@ -166,15 +169,23 @@
   </div>
 
   <!-- Content -->
-  <div class="relative flex flex-col h-full px-6 pt-10 pb-8">
+  <div class="relative flex flex-col h-full px-5 pt-10 pb-8">
 
-    <!-- Back button -->
-    <button
-      class="self-start w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
-      on:click={() => showNowPlaying.set(false)}
-    >
-      <i class="fas fa-chevron-down text-lg"></i>
-    </button>
+    <!-- top bar -->
+    <div class="flex items-center justify-between">
+      <button
+        class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+        on:click={() => showNowPlaying.set(false)}
+      >
+        <i class="fas fa-chevron-down text-lg"></i>
+      </button>
+      <button
+        class="w-9 h-9 flex items-center justify-center rounded-full transition-colors {showQueue ? 'bg-white/15 text-white' : 'text-white/35 hover:bg-white/10 hover:text-white/60'}"
+        on:click={() => (showQueue = !showQueue)}
+      >
+        <i class="fas fa-list-music text-base"></i>
+      </button>
+    </div>
 
     <!-- Album art -->
     <div class="flex-1 flex items-center justify-center py-6">
@@ -192,8 +203,8 @@
     <!-- Song info + like + bluetooth -->
     <div class="flex items-center justify-between mb-6">
       <div class="min-w-0 flex-1 mr-4">
-        <h1 class="text-2xl font-bold truncate leading-tight">{$currentSong.name}</h1>
-        <p class="text-white/60 text-sm mt-1 truncate">{$currentSong.author}</p>
+        <Marquee text={$currentSong.name} class="text-2xl font-bold leading-tight" />
+        <p class="text-white/40 text-sm mt-1 truncate">{$currentSong.author}</p>
       </div>
       <div class="flex items-center gap-1 flex-shrink-0">
         <button
@@ -206,7 +217,7 @@
           class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
           on:click={() => toggleLike($currentSong._id)}
         >
-          <i class="text-xl {isLiked ? 'fas text-spotify animate-[like_500ms]' : 'far text-white/60'} fa-heart"></i>
+          <i class="text-xl {isLiked ? 'fas text-spotify animate-[like_500ms]' : 'far text-white/40'} fa-heart"></i>
         </button>
       </div>
     </div>
@@ -287,11 +298,55 @@
         class="vol-bar flex-1"
         style={volStyle}
         bind:value={$volume}
-        on:input={onVolumeInput}
+        on:change={onVolumeChange}
       />
       <i class="fas fa-volume-high text-white/30 text-sm w-4 text-center"></i>
     </div>
   </div>
+
+  <!-- painel de fila -->
+  {#if showQueue}
+    <div
+      class="absolute inset-0 z-10 flex flex-col"
+      style="background: rgba(10,10,10,0.96);"
+      transition:fly={{ y: 40, duration: 220, easing: cubicOut }}
+    >
+      <div class="flex items-center justify-between px-5 pt-10 pb-4">
+        <h2 class="font-bold text-base">Próximas músicas</h2>
+        <button
+          class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+          on:click={() => (showQueue = false)}
+        >
+          <i class="fas fa-times text-white/40 text-sm"></i>
+        </button>
+      </div>
+
+      {#if $queueSongs.length}
+        <ul class="flex-1 overflow-y-auto px-5 pb-8">
+          {#each $queueSongs as song, i (song._id)}
+            <li class="flex items-center gap-3 py-3 border-b border-white/[0.05] last:border-0">
+              <span class="text-xs text-white/25 w-4 text-center flex-shrink-0">{i + 1}</span>
+              <img
+                class="w-10 h-10 rounded-lg object-cover flex-shrink-0"
+                src={song.image_url}
+                alt=""
+                on:error={imgError}
+              />
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-medium truncate">{song.name}</p>
+                <p class="text-xs text-white/40 truncate mt-0.5">{song.author}</p>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <div class="flex-1 flex flex-col items-center justify-center text-center pb-16">
+          <i class="fal fa-list-music text-5xl text-white/[0.1] mb-3"></i>
+          <p class="text-white/30 text-sm">Fila vazia</p>
+        </div>
+      {/if}
+    </div>
+  {/if}
 {/if}
 </div>
 

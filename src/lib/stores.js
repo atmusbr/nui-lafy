@@ -35,6 +35,8 @@ function persistedArray(key) {
 }
 
 export const currentSong      = writable(undefined); // ea
+export const accentColor      = writable({ r: 60, g: 60, b: 100 });
+export const queueSongs       = writable([]);
 export const showNowPlaying   = writable(false);
 export const seekReset       = writable(undefined); // e9 (pulso de reset do seek)
 // eb: música atualmente selecionada para o menu de opções (ContextMenu).
@@ -48,7 +50,7 @@ export const busy            = writable(false);     // ef
 export const isMuted     = persisted('isMuted', false);          // ej
 export const volume      = persisted('volume', 50);              // ek
 export const localVolume = persisted('localVolume', 100);        // em
-export const lastPlayed  = persistedArray('lastPlayed'); // ep (histórico)
+export const lastPlayed  = writable([]); // ep (histórico) — fonte de verdade é o servidor
 export const likes       = persistedArray('likes');      // eq
 export const playlists   = persistedArray('playlists');  // eu
 

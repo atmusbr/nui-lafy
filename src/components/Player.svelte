@@ -2,6 +2,7 @@
   import { get } from 'svelte/store';
   import { onMount, onDestroy } from 'svelte';
   import { currentSong, volume, likes, errorMessage, showNowPlaying } from '../lib/stores.js';
+  import Marquee from './Marquee.svelte';
   import { imgError } from '../lib/placeholder.js';
   import { toggleLike, skipNext } from '../lib/api.js';
   import { nui } from '../lib/nui.js';
@@ -25,10 +26,18 @@
 
   $: isLiked = $likes.includes($currentSong?._id);
 
+  $: volRatio = (Number($volume) - 1) / 99;
+  $: volStyle =
+    'background-image: -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(' +
+    volRatio + ', #1ed760), color-stop(' + volRatio + ', rgba(255,255,255,0.1)));';
+
+  function onVolumeChange(e) {
+    nui('server', 'setVolume', Number(e.currentTarget.value) / 100);
+  }
+
   async function togglePlay() {
     const song = get(currentSong);
     if (!song) return;
-
     if (song.paused_at) {
       const playedAt = gameTimer() - (song.paused_at - song.played_at);
       currentSong.update(s => ({ ...s, paused_at: undefined, played_at: playedAt }));
@@ -47,115 +56,96 @@
       await nui('server', paused ? 'stop' : 'pause');
     }
   }
-
-  let volTimer;
-  $: volRatio = (Number($volume) - 1) / 99;
-  $: volStyle =
-    'background-image: -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(' +
-    volRatio + ', #1ed760), color-stop(' + volRatio + ', rgba(255,255,255,0.12)));';
-
-  function onVolumeInput(e) {
-    clearTimeout(volTimer);
-    const val = Number(e.currentTarget.value);
-    volTimer = setTimeout(() => nui('server', 'setVolume', val / 100), 200);
-  }
 </script>
 
 {#if $currentSong}
-  <div class="absolute inset-x-0 bottom-20 overflow-hidden shadow-2xl group">
+  <div class="absolute inset-x-0 bottom-[4.5rem] overflow-hidden">
 
-    <!-- fundo ambiente do álbum -->
+    <!-- fundo ambiente -->
     <div
-      class="absolute inset-0 bg-cover bg-center opacity-[0.15]"
-      style="background-image: url({$currentSong.image_url}); filter: blur(24px); transform: scale(1.5);"
+      class="absolute inset-0 bg-cover bg-center"
+      style="background-image: url({$currentSong.image_url}); filter: blur(28px); transform: scale(1.6); opacity: 0.18;"
     ></div>
-    <div class="absolute inset-0 bg-[#0d0d0d]/90"></div>
-    <div class="absolute inset-0 border-t border-white/[0.08] pointer-events-none"></div>
+    <div class="absolute inset-0 bg-[#0c0c0c]/85"></div>
 
-    <!-- conteúdo -->
-    <div class="relative px-3 pt-3 pb-3">
+    <!-- barra de progresso no topo -->
+    <div class="relative h-[2px] bg-white/[0.08]">
+      <div
+        class="h-full bg-spotify"
+        style="width: {progress * 100}%; transition: width 500ms linear;"
+      ></div>
+    </div>
 
-      <!-- linha principal: álbum + info + controles -->
+    <!-- conteúdo principal -->
+    <div class="relative group flex flex-col px-4 pt-3 pb-2">
+
+      <!-- linha principal -->
       <div class="flex items-center gap-3">
-        <button
-          class="flex items-center gap-3 flex-1 min-w-0 text-left"
-          on:click={() => showNowPlaying.set(true)}
-        >
+        <!-- capa -->
+        <button class="flex-shrink-0" on:click={() => showNowPlaying.set(true)}>
           <img
-            class="w-12 h-12 rounded-xl object-cover flex-shrink-0 shadow-lg"
+            class="w-11 h-11 rounded-lg object-cover shadow-lg"
             src={$currentSong.image_url}
             alt=""
             on:error={imgError}
           />
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-semibold truncate leading-snug">{$currentSong.name}</p>
-            <p class="text-xs text-white/50 truncate mt-0.5">{$currentSong.author}</p>
-          </div>
         </button>
 
+        <!-- info -->
+        <button class="flex-1 min-w-0 text-left" on:click={() => showNowPlaying.set(true)}>
+          <Marquee text={$currentSong.name} class="text-sm font-semibold leading-tight" />
+          <p class="text-xs text-white/40 truncate mt-0.5">{$currentSong.author}</p>
+        </button>
+
+        <!-- controles -->
         <div class="flex items-center gap-0.5 flex-shrink-0">
           <button
-            class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+            class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
             on:click={() => toggleLike($currentSong._id)}
           >
-            <i class="text-sm {isLiked ? 'fas text-spotify animate-[like_500ms]' : 'far text-white/40'} fa-heart"></i>
+            <i class="text-sm {isLiked ? 'fas text-spotify' : 'far text-white/40'} fa-heart"></i>
           </button>
           <button
-            class="w-10 h-10 flex items-center justify-center rounded-full bg-white text-black hover:scale-105 active:scale-95 transition-transform"
+            class="w-10 h-10 flex items-center justify-center hover:opacity-80 transition-opacity"
             on:click={togglePlay}
           >
-            <i class="fas text-sm {$currentSong.paused_at ? 'fa-play ml-0.5' : 'fa-pause'}"></i>
+            <i class="fas text-xl {$currentSong.paused_at ? 'fa-play ml-0.5' : 'fa-pause'}"></i>
           </button>
           <button
-            class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+            class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
             on:click={skipNext}
           >
-            <i class="fas fa-forward-step text-sm text-white/60"></i>
+            <i class="fas fa-forward-step text-sm text-white/55"></i>
           </button>
         </div>
       </div>
 
-      <!-- progresso -->
-      <div class="mt-2 h-[3px] rounded-full bg-white/[0.1] overflow-hidden">
-        <div
-          class="h-full bg-white/70 rounded-full"
-          style="width: {progress * 100}%; transition: width 500ms linear;"
-        ></div>
-      </div>
-
-      <!-- volume — aparece só no hover -->
-      <div class="mt-2 flex items-center gap-2 overflow-hidden max-h-0 group-hover:max-h-10 transition-[max-height] duration-300">
-        <i class="fas fa-volume-low text-white/30 text-[10px] w-3 text-center"></i>
-        <input
-          type="range"
-          min="1"
-          max="100"
-          class="vol-bar flex-1"
-          style={volStyle}
-          bind:value={$volume}
-          on:input={onVolumeInput}
-        />
-        <i class="fas fa-volume-high text-white/30 text-[10px] w-3 text-center"></i>
+      <!-- volume no hover -->
+      <div class="max-h-0 overflow-hidden group-hover:max-h-8 transition-[max-height] duration-300 ease-in-out">
+        <div class="flex items-center gap-2 pt-2 pb-1">
+          <i class="fal fa-volume-low text-white/30 text-xs flex-shrink-0"></i>
+          <input type="range" min="1" max="100" class="vol-player flex-1" style={volStyle} bind:value={$volume} on:change={onVolumeChange} />
+          <i class="fal fa-volume-high text-white/30 text-xs flex-shrink-0"></i>
+        </div>
       </div>
     </div>
   </div>
 {/if}
 
 <style>
-  .vol-bar {
+  .vol-player {
     -webkit-appearance: none;
     height: 3px;
     border-radius: 9999px;
     outline: none;
     cursor: pointer;
   }
-  .vol-bar::-webkit-slider-thumb {
+  .vol-player::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 11px;
     height: 11px;
     border-radius: 50%;
     background: #1ed760;
-    box-shadow: 0 0 6px rgba(30, 215, 96, 0.5);
     cursor: pointer;
   }
 </style>

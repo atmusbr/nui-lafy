@@ -58,6 +58,11 @@
   display: none;
 }
 
+@keyframes marquee-scroll {
+  0%   { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
 /* animação do coração (curtir) — usada via animate-[like_500ms] */
 @keyframes like {
   0% { transform: scale(0.9); }

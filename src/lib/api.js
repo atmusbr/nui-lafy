@@ -1,7 +1,7 @@
 // Camada HTTP (axios) + endpoints. baseURL trocável p/ proxy (fallback).
 import axios from 'axios';
 import { get, writable } from 'svelte/store';
-import { errorMessage, lastPlayed, settings, currentSong, volume, isMuted, likes, seekReset } from './stores.js';
+import { errorMessage, lastPlayed, settings, currentSong, volume, isMuted, likes, seekReset, queueSongs } from './stores.js';
 
 export const loopMode    = writable(false);
 export const shuffleMode = writable(false);
@@ -85,7 +85,7 @@ export function search(title) {
   });
 }
 
-// busca músicas por ids, com cache (original: eO)
+// busca músicas por ids, com cache (original: eO) — usado internamente (fila, playlists)
 export async function getSongs(ids) {
   if (!ids.length) return { status: 200, data: [] };
   if (ids.every(id => id in songCache)) {
@@ -95,6 +95,13 @@ export async function getSongs(ids) {
     r.data.forEach(s => songCache[s._id] = s);
     return { ...r, data: filterSongs(r.data) };
   });
+}
+
+// busca músicas sem cache — para exibição de histórico recente
+export function fetchSongs(ids) {
+  if (!ids.length) return Promise.resolve([]);
+  return http.get('playlist', { params: { songs: ids.join(',') } })
+    .then(r => filterSongs(r.data));
 }
 
 // carrega 30 músicas de uma playlist a partir de offset (original: eP)
@@ -156,11 +163,26 @@ export function removeLike(id) {
 
 // estado da fila — módulo-level para que skipNext/skipPrev possam acessar
 let _queue = [];
-let _map = {};
+let _map = {};        // songs com URL (downloadBatch/downloadSong) — usadas pra tocar
+let _meta = {};       // metadata sem URL (getSongs) — só pra exibir na fila
 let _id = null;
 let _loop = 'off'; // 'off' | 'all' | 'one'
 let _shuffle = false;
 const _history = []; // músicas já tocadas (para skipPrev)
+
+function syncQueue() {
+  const display = id => _map[id] ?? _meta[id] ?? { _id: id, name: '...', author: '...', image_url: '' };
+  const slice = _queue.slice(0, 30);
+  queueSongs.set(slice.map(display));
+
+  const unknown = slice.filter(id => !_map[id] && !_meta[id]);
+  if (unknown.length) {
+    getSongs(unknown).then(({ data }) => {
+      data.forEach(s => { _meta[s._id] = s; }); // só em _meta, nunca em _map
+      queueSongs.set(_queue.slice(0, 30).map(display));
+    }).catch(() => {});
+  }
+}
 
 export function toggleLoop() {
   const next = _loop === 'off' ? 'all' : _loop === 'all' ? 'one' : 'off';
@@ -237,8 +259,9 @@ export async function skipNext() {
   }
 
   if (_queue[0] && !_map[_queue[0]]) {
-    retry(() => downloadSong(_queue[0])).then(({ data }) => { _map[data._id] = data; });
+    retry(() => downloadSong(_queue[0])).then(({ data }) => { _map[data._id] = data; syncQueue(); });
   }
+  syncQueue();
   await _switchTo(next);
 }
 
@@ -257,6 +280,7 @@ export async function skipPrev() {
   _id = prev._id;
   _map[_id] = prev;
 
+  syncQueue();
   await _switchTo(prev);
 }
 
@@ -305,6 +329,7 @@ export async function playQueue(queue = [], loop = false) {
   }
   currentSong.set({ ...song, mode, played_at: gameTimer(), paused_at: undefined });
   seekReset.set();
+  syncQueue();
 
   // f0: ao terminar a faixa atual, avança a fila via skipNext
   setOnSongEnd(ended => {
