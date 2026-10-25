@@ -16,6 +16,16 @@ if (import.meta.env.DEV && isBrowser()) {
   const RESOURCE = 'lafy';
   const BACKGROUND_URL = 'https://atmusbr.github.io/background.jpg';
   const FAVICON_URL = 'https://atmusbr.github.io/favicon.png';
+  const query = new URLSearchParams(window.location.search);
+  const scenario = query.get('mock') || '';
+  const requestedDj = query.has('mockDj') ? Number(query.get('mockDj')) : null;
+  const initialDj = Number.isSafeInteger(requestedDj) && requestedDj >= 0 ? requestedDj : null;
+  let activeDj = initialDj;
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let delay = scenario === 'slow' ? 1200 : 180;
+  let failEndpoint = query.get('mockFail') || (scenario === 'error' ? 'search' : '');
+  let failuresRemaining = Infinity;
 
   // mp3 reais (tocáveis cross-origin) p/ simular as músicas
   const SONGS = [
@@ -35,7 +45,13 @@ if (import.meta.env.DEV && isBrowser()) {
     { type: 'SONG', id: 's4' },
   ];
   const songById = (id) => SONGS.find((s) => s._id === id);
-  const songByUrl = (u) => SONGS.find((s) => s.url === u);
+  if (scenario === 'long') {
+    for (let i = 5; i <= 80; i++) SONGS.push({ ...SONGS[(i - 1) % 4], _id: 's' + i, name: `Faixa ${i} — Uma música com título longo para testar a biblioteca`, author: 'Artista convidado e participação especial', is_explicit: i % 4 === 0 });
+    PLAYLISTS[0].songs = SONGS.map(song => song._id);
+  }
+  if (scenario === 'empty') {
+    SONGS.length = PLAYLISTS.length = LIKES.length = HISTORY.length = 0;
+  }
 
   // envia mensagem ao motor (como o client Lua faria via SendNUIMessage)
   const post = (...msg) => window.postMessage(msg, '*');
@@ -45,19 +61,30 @@ if (import.meta.env.DEV && isBrowser()) {
   const gameNow = () => Date.now() - bootAt;     // espelha o gameTimer do motor
   let soundSeq = 0;
   let currentSoundId = null;
+  let currentSound = null;
+  let playbackDj = null;
+  let playerVolume = 0.5;
 
   // cria/inicia uma fonte de áudio na posição do player (dist 0 → audível)
-  function startSound(url) {
+  function startSound(url, volume = playerVolume, timer = gameNow()) {
     if (currentSoundId != null) post('removeSound', currentSoundId);
-    currentSoundId = ++soundSeq;
-    post('setSound', {
+    currentSoundId = mode === 'dj' ? `DJ${playbackDj}` : ++soundSeq;
+    playerVolume = Math.min(1, Math.max(0, Number(volume) || 0));
+    currentSound = {
       id: currentSoundId,
       url,
       x: 0, y: 0, z: 0, interior: 0,
-      range: 100, volume: 1, isCurrent: true,
+      range: 100, volume: playerVolume, isCurrent: true,
       inWater: false, isStuffy: false,
-      created_at: gameNow(),
-    });
+      created_at: Number.isFinite(timer) ? timer : gameNow(),
+    };
+    post('setSound', clone(currentSound));
+    post('refresh');
+  }
+
+  function stopSound() {
+    if (currentSoundId != null) post('removeSound', currentSoundId);
+    currentSoundId = currentSound = null;
   }
 
   // 1) resource name
@@ -73,19 +100,35 @@ if (import.meta.env.DEV && isBrowser()) {
     getVehicle: () => 0,
     isInHand: () => false,
     toggleKeepInput: () => ({}),
-    close: () => { if (currentSoundId != null) { post('removeSound', currentSoundId); currentSoundId = null; } return {}; },
+    // Fechar o painel preserva a reprodução, como no client real.
+    close: () => { activeDj = null; post('setDJ', null); return {}; },
     server: (args) => {
       const sub = args[0];
       switch (sub) {
         case 'getToken': return ['Bearer mock-token', 'mock-player-1'];
         case 'isPlaying': return currentSoundId != null;
-        case 'play': mode = 'radio'; startSound(args[2]); return { mode };          // [play, vehicle, url, vol]
-        case 'play_dj': mode = 'dj'; startSound(args[2]); return { mode };           // [play_dj, dj, url, vol]
-        case 'next': startSound(args[1]); return true;                               // [next, url]
-        case 'stop': if (currentSoundId != null) { post('removeSound', currentSoundId); currentSoundId = null; } return {};
-        case 'pause': if (currentSoundId != null) { post('updateSound', currentSoundId, { paused_at: gameNow() }); post('refresh'); } return {};
-        case 'resume': if (currentSoundId != null) { post('updateSound', currentSoundId, { paused_at: null }); post('refresh'); } return true;
-        case 'setVolume': post('updateVolume', Math.round((args[1] || 0) * 100)); post('refresh'); return {};
+        case 'play': mode = activeDj == null ? 'radio' : 'dj'; playbackDj = activeDj; startSound(args[2], args[3], args[4]); return { mode };
+        case 'play_dj':
+          if (activeDj == null || args[1] !== activeDj) return { error: 'Mesa de som não encontrada.' };
+          mode = 'dj'; playbackDj = activeDj; startSound(args[2], args[3], args[4]); return { mode };
+        case 'next':
+          if (!currentSound) return false;
+          if (args.length > 2 && (args[2] === false ? mode === 'dj' : currentSound.id !== `DJ${args[2]}`)) return false;
+          startSound(args[1]); return true;
+        case 'stop': stopSound(); return {};
+        case 'pause':
+          if (currentSound) { currentSound.paused_at = gameNow(); post('updateSound', currentSoundId, { paused_at: currentSound.paused_at }); post('refresh'); }
+          return {};
+        case 'resume':
+          if (!currentSound) return false;
+          if (currentSound.paused_at != null) currentSound.created_at += gameNow() - currentSound.paused_at;
+          currentSound.paused_at = null;
+          post('updateSound', currentSoundId, { paused_at: null, created_at: currentSound.created_at }); post('refresh');
+          return true;
+        case 'setVolume':
+          playerVolume = Math.min(1, Math.max(0, Number(args[1]) || 0));
+          if (currentSound) { currentSound.volume = playerVolume; post('updateSound', currentSoundId, { volume: playerVolume }); post('refresh'); }
+          return {};
         case 'toggleMode': mode = mode === 'bluetooth' ? 'radio' : 'bluetooth'; if (currentSoundId != null) post('refresh'); return mode;
         default: return {};
       }
@@ -106,12 +149,18 @@ if (import.meta.env.DEV && isBrowser()) {
   };
 
   // 3) adapter do axios (backend mockado)
-  http.defaults.adapter = (config) => {
+  let playlistSequence = 2;
+  http.defaults.adapter = async (config) => {
     const url = config.url || '';
     const method = (config.method || 'get').toLowerCase();
     const params = config.params || {};
     let body = {};
-    try { if (config.data) body = JSON.parse(config.data); } catch {}
+    try { if (config.data) body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data; } catch {}
+    await wait(delay);
+    if (failEndpoint && (failEndpoint === url || failEndpoint === `${method.toUpperCase()}:${url}`) && failuresRemaining > 0) {
+      failuresRemaining--;
+      throw Object.assign(new Error('Falha simulada no mock'), { config, response: { status: 503, data: { error: 'Serviço indisponível' } } });
+    }
 
     let data = {};
     if (url === 'search') {
@@ -121,9 +170,23 @@ if (import.meta.env.DEV && isBrowser()) {
       const ids = String(params.songs || '').split(',').filter(Boolean);
       data = ids.map(songById).filter(Boolean);
     } else if (url === 'history') {
+      if (method === 'post') {
+        const existing = HISTORY.findIndex(item => item.type === body.type && item.id === body.id);
+        if (existing >= 0) HISTORY.splice(existing, 1);
+        HISTORY.unshift({ type: body.type, id: body.id });
+        HISTORY.splice(12);
+      } else if (method === 'put') {
+        HISTORY.splice(0, HISTORY.length, ...(Array.isArray(body.last_played) ? body.last_played : []));
+      }
       data = { last_played: HISTORY };
     } else if (url === 'likes') {
+      if (method === 'put' && Array.isArray(body)) LIKES.splice(0, LIKES.length, ...new Set(body));
       data = LIKES;
+    } else if (url.startsWith('likes/')) {
+      const id = url.slice('likes/'.length);
+      if (method === 'post' && !LIKES.includes(id)) LIKES.push(id);
+      if (method === 'delete') { const index = LIKES.indexOf(id); if (index >= 0) LIKES.splice(index, 1); }
+      data = {};
     } else if (url === 'download' && method === 'post') {
       const ids = Array.isArray(body.songs) ? body.songs : [];
       data = ids.map(songById).filter(Boolean);        // já com url mp3 real
@@ -131,21 +194,37 @@ if (import.meta.env.DEV && isBrowser()) {
       const id = url.replace('/download', '');
       data = songById(id) || {};
     } else if (url === 'playlists' && method === 'post') {
-      const pl = { _id: 'p' + Date.now(), name: body.name || 'Nova', image_url: body.image_url, songs: [] };
+      const pl = { _id: 'p' + ++playlistSequence, name: body.name || 'Nova', image_url: body.image_url, songs: Array.isArray(body.songs) ? [...body.songs] : [] };
       PLAYLISTS.push(pl); data = pl;
     } else if (url === 'playlists') {
       data = PLAYLISTS;
+    } else if (url.startsWith('playlists/')) {
+      const [, id, songId] = url.split('/');
+      const index = PLAYLISTS.findIndex(playlist => playlist._id === id);
+      const playlist = PLAYLISTS[index];
+      if (!playlist) throw Object.assign(new Error('Playlist inexistente'), { response: { status: 404 } });
+      if (songId) {
+        if (method === 'post' && !playlist.songs.includes(songId)) playlist.songs.push(songId);
+        if (method === 'delete') playlist.songs = playlist.songs.filter(song => song !== songId);
+      } else if (method === 'put') {
+        if (typeof body.name === 'string') playlist.name = body.name;
+        if (typeof body.image_url === 'string') playlist.image_url = body.image_url;
+      } else if (method === 'delete') {
+        PLAYLISTS.splice(index, 1);
+        for (let i = HISTORY.length - 1; i >= 0; i--) if (HISTORY[i].type === 'PLAYLIST' && HISTORY[i].id === id) HISTORY.splice(i, 1);
+      }
+      data = playlist;
     } else {
       data = {};
     }
-    return Promise.resolve({ data, status: 200, statusText: 'OK', headers: {}, config, request: {} });
+    return { data: clone(data), status: 200, statusText: 'OK', headers: {}, config, request: {} };
   };
 
   // 4) seed dos stores
-  settings.set(SETTINGS);
-  playlists.set(PLAYLISTS);
-  likes.set(LIKES);
-  lastPlayed.set(HISTORY);
+  settings.set(clone(SETTINGS));
+  playlists.set(clone(PLAYLISTS));
+  likes.set(clone(LIKES));
+  lastPlayed.set(clone(HISTORY));
 
   // 5) cena (fundo/favicon)
   const applyAssets = () => {
@@ -164,15 +243,27 @@ if (import.meta.env.DEV && isBrowser()) {
   // 6) helpers de teste no console
   window.nui = {
     send: post,
-    open: () => post('open'),
+    open: () => { activeDj = null; post('setDJ', null); post('open'); },
+    openDj: id => {
+      if (!Number.isSafeInteger(id) || id < 0) return;
+      if (currentSound?.id !== `DJ${id}`) post('clearCurrent');
+      activeDj = id;
+      post('setDJ', id);
+      post('open');
+    },
     close: () => post('close'),
+    setDelay: ms => { delay = Math.max(0, Number(ms) || 0); },
+    fail: (endpoint = 'search', count = Infinity) => { failEndpoint = endpoint; failuresRemaining = count; },
+    recover: () => { failEndpoint = ''; },
+    snapshot: () => clone({ playlists: PLAYLISTS, likes: LIKES, history: HISTORY, sound: currentSound }),
   };
 
   // 7) sequência de boot do "client": game timer, posição, volume e abre a cena
   setTimeout(() => {
-    post('bootstrap', 0);          // base do game timer
+    post('bootstrap', gameNow()); // relógios do mock e do motor usam a mesma base
     post('setPosition', 0, 0, 0, 0); // player em (0,0,0) interior 0
     post('updateVolume', 100);     // volume local 100%
+    if (initialDj != null) post('setDJ', initialDj);
     post('open');                  // abre a cena (animação fly)
     console.log(
       '%c[mock] Lafy no navegador com ÁUDIO. Clique numa música pra tocar. Repetir abertura: nui.close() / nui.open()',

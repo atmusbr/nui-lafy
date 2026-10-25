@@ -2,7 +2,7 @@
   import { link } from 'svelte-spa-router';
   import {
     lastPlayed, likes, playlists, settings,
-    isMuted, currentSong, playerPos, busy,
+    isMuted, currentSong, playerPos, busy, seekReset, errorMessage,
   } from '../lib/stores.js';
   import { fetchSongs, pushHistory, playQueue } from '../lib/api.js';
   import { imgError } from '../lib/placeholder.js';
@@ -25,7 +25,7 @@
   }
 
   let _buildSeq = 0;
-  async function buildRecent(history) {
+  async function buildRecent(history, playlistList, likedSongs, config) {
     const seq = ++_buildSeq;
     const songIds = history.filter(h => h.type === 'SONG').map(h => h.id);
     const songList = await fetchSongs(songIds);
@@ -33,15 +33,16 @@
     return history
       .map(item => {
         if (item.type === 'PLAYLIST') {
-          item.embed = $playlists.find(p => p._id == item.id) ??
-            { _id: 'liked', name: 'Músicas Curtidas', songs: $likes };
+          item.embed = item.id === 'liked'
+            ? { _id: 'liked', name: 'Músicas Curtidas', songs: likedSongs }
+            : playlistList.find(p => p._id == item.id);
         } else {
           const raw = songList.find(s => s._id == item.id);
           if (raw) {
             item.embed = {
               ...raw,
               name: raw.name.replace(/\([^)]*\)/, '').trim(),
-              image_url: $settings.paranoia ? '' : raw.image_url,
+              image_url: config.paranoia ? '' : raw.image_url,
             };
           }
         }
@@ -51,28 +52,28 @@
   }
 
   $: recent = buildRecent(
-    Array.isArray($lastPlayed) ? JSON.parse(JSON.stringify($lastPlayed)) : []
+    Array.isArray($lastPlayed) ? $lastPlayed.map(item => ({ ...item })) : [],
+    $playlists, $likes, $settings
   );
 
   function toggleMute() { isMuted.set(!$isMuted); }
 
   let pendingId = null;
 
-  function play(item) {
+  async function play(item) {
+    if ($busy || pendingId !== null) return;
     const ids = item.type === 'PLAYLIST' ? item.embed.songs.slice() : [item.id];
     pendingId = String(item.id);
-    (async () => {
-      while ($busy) await new Promise(r => setTimeout(r, 50));
       busy.set(true);
       try {
         await pushHistory(item.type, item.id);
-        await playQueue(ids);
-        seekReset.set(item.type === 'PLAYLIST' ? item.embed : null);
+        if (await playQueue(ids)) seekReset.set(item.type === 'PLAYLIST' ? item.embed : null);
+      } catch {
+        errorMessage.set('Não foi possível reproduzir este item. Tente novamente.');
       } finally {
         busy.set(false);
         pendingId = null;
       }
-    })();
   }
 
   function isActive(item) {
@@ -102,6 +103,8 @@
     </div>
     <button
       class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+      title={$isMuted ? 'Ativar som' : 'Silenciar som'}
+      aria-label={$isMuted ? 'Ativar som' : 'Silenciar som'}
       on:click={toggleMute}
     >
       <i class="fal text-xl {$isMuted ? 'fa-volume-slash text-white/40' : 'fa-volume'}"></i>
@@ -129,13 +132,15 @@
   </div>
 
   <!-- tocadas recentemente: grid de cards -->
-  {#await recent then items}
+  {#await recent}
+    <p class="px-5 mt-8 text-sm text-white/60" role="status">Carregando seu histórico...</p>
+  {:then items}
     {#if items && items.length}
       <div class="mt-8 px-5">
-        <p class="text-[11px] font-bold text-white/40 uppercase tracking-widest mb-4">Tocadas recentemente</p>
+        <p class="text-xs font-bold text-white/60 uppercase tracking-widest mb-4">Tocadas recentemente</p>
         <div class="grid grid-cols-3 gap-3">
-          {#each items as item (item.id)}
-            <button class="text-left group" on:click={() => play(item)}>
+          {#each items as item (`${item.type}:${item.id}`)}
+            <button class="text-left group disabled:opacity-60" title={`Tocar ${item.embed.name}`} disabled={$busy || pendingId !== null} on:click={() => play(item)}>
               <div class="relative mb-2 rounded-xl overflow-hidden">
                 {#if item.embed._id === 'liked'}
                   <Avatar class="w-full h-24 rounded-none" />
@@ -160,7 +165,7 @@
                 {/if}
               </div>
               <Marquee text={item.embed.name} class="text-xs font-semibold {isActive(item) ? 'text-spotify' : ''}" />
-              <p class="text-[10px] text-white/40 mt-0.5">{item.type === 'PLAYLIST' ? 'Playlist' : 'Música'}</p>
+              <p class="text-xs text-white/60 mt-0.5">{item.type === 'PLAYLIST' ? 'Playlist' : 'Música'}</p>
             </button>
           {/each}
         </div>
@@ -169,10 +174,16 @@
     {:else}
       <div class="flex-1 flex flex-col items-center justify-center text-center {$currentSong ? 'pb-[10.5rem]' : 'pb-[4.5rem]'}">
         <i class="fal fa-music text-5xl text-white/[0.08] mb-3"></i>
-        <p class="text-white/25 text-sm">Nada por aqui ainda</p>
-        <p class="text-white/15 text-xs mt-1">Toque alguma música para aparecer aqui</p>
+        <p class="text-white/75 text-sm">Sua próxima música está por aqui</p>
+        <p class="text-white/55 text-xs mt-1 px-5">Busque um artista para começar seu histórico.</p>
+        <a href="#/search" class="mt-4 rounded-full bg-spotify px-5 py-2.5 text-sm font-bold text-black">Buscar músicas</a>
       </div>
     {/if}
+  {:catch}
+    <div class="px-5 mt-8 text-sm text-white/60">
+      <p>Não foi possível carregar seu histórico.</p>
+      <button class="mt-3 text-spotify underline underline-offset-4" on:click={() => recent = buildRecent($lastPlayed.map(item => ({ ...item })), $playlists, $likes, $settings)}>Tentar novamente</button>
+    </div>
   {/await}
 
 </div>

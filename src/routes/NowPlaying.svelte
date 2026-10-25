@@ -3,26 +3,28 @@
   import { get } from 'svelte/store';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { currentSong, volume, likes, errorMessage, showNowPlaying, accentColor, queueSongs } from '../lib/stores.js';
-  import { toggleLike, skipNext, skipPrev, toggleLoop, toggleShuffle, loopMode, shuffleMode } from '../lib/api.js';
-  import { nui } from '../lib/nui.js';
+  import { currentSong, volume, likes, showNowPlaying, accentColor, queueSongs } from '../lib/stores.js';
+  import { toggleLike, skipNext, skipPrev, toggleLoop, toggleShuffle, loopMode, shuffleMode, playbackBusy } from '../lib/api.js';
+  import { togglePlayback, togglePlaybackMode, seekPlayback, setPlaybackVolume, modeLabel } from '../lib/playback.js';
   import { gameTimer, getCurrentDuration } from '../lib/audio.js';
   import { imgError } from '../lib/placeholder.js';
   import Marquee from '../components/Marquee.svelte';
 
   let progress = 0;
   let elapsedSec = 0;
+  let durationSec = 0;
   let ticker;
 
   function tick() {
     const duration = getCurrentDuration();
     const song = get(currentSong);
-    if (!duration || !song) return;
-    const ms = song.paused_at
+    durationSec = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    if (!durationSec || !song) { progress = 0; elapsedSec = 0; return; }
+    const ms = song.paused_at != null
       ? song.paused_at - song.played_at
       : gameTimer() - song.played_at;
-    elapsedSec = Math.max(0, ms / 1000);
-    progress = Math.min(elapsedSec / duration, 1);
+    elapsedSec = Math.min(durationSec, Math.max(0, ms / 1000));
+    progress = Math.min(elapsedSec / durationSec, 1);
   }
 
   function fmt(s) {
@@ -35,51 +37,13 @@
 
   $: isLiked = $likes.includes($currentSong?._id);
 
-  async function togglePlay() {
-    const song = get(currentSong);
-    if (!song) return;
-
-    if (song.paused_at) {
-      const playedAt = gameTimer() - (song.paused_at - song.played_at);
-      currentSong.update(s => ({ ...s, paused_at: undefined, played_at: playedAt }));
-
-      if (!(await nui('server', 'resume'))) {
-        const vehicle = await nui('getVehicle');
-        const res = await nui('server', 'play', vehicle, song.url, get(volume) / 100, playedAt);
-        if (res.error) {
-          currentSong.set();
-          errorMessage.set(res.error);
-        } else {
-          currentSong.update(s => ({ ...s, mode: res.mode }));
-        }
-      }
-    } else if (song.mode === 'dj') {
-      await nui('server', 'stop');
-      currentSong.set(null);
-    } else {
-      const paused = await nui('isInHand');
-      currentSong.update(s => ({ ...s, paused_at: gameTimer() }));
-      await nui('server', paused ? 'stop' : 'pause');
-    }
-  }
-
-  async function toggleMode() {
-    const vehicle = await nui('getVehicle');
-    const res = await nui('server', 'toggleMode', vehicle);
-    if (res?.error) {
-      errorMessage.set(res.error);
-    } else if (res) {
-      currentSong.update(s => ({ ...s, mode: res }));
-    }
-  }
-
   $: volRatio = (Number($volume) - 1) / (100 - 1);
   $: volStyle =
     'background-image: -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(' +
     volRatio + ', #1ed760), color-stop(' + volRatio + ', #303030));';
 
   function onVolumeChange(e) {
-    nui('server', 'setVolume', Number(e.currentTarget.value) / 100);
+    setPlaybackVolume(Number(e.currentTarget.value));
   }
 
   // cor dominante do álbum — extraída via canvas para os efeitos reativos
@@ -87,12 +51,17 @@
   $: accent = `${accentR}, ${accentG}, ${accentB}`;
 
   let showQueue = false;
+  let colorSequence = 0;
+  onDestroy(() => { colorSequence++; });
 
   function extractColor(url) {
+    const sequence = ++colorSequence;
+    accentR = 60; accentG = 60; accentB = 100;
     if (!url) return;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (sequence !== colorSequence) return;
       try {
         const c = document.createElement('canvas');
         c.width = 12; c.height = 12;
@@ -118,7 +87,7 @@
     img.src = url;
   }
 
-  $: if ($currentSong?.image_url) extractColor($currentSong.image_url);
+  $: extractColor($currentSong?.image_url);
 
   // seek
   let seeking = false;
@@ -132,21 +101,14 @@
     seekRatio + ', white), color-stop(' + seekRatio + ', rgba(255,255,255,0.2)));';
 
   $: seekDisplaySec = seeking
-    ? (seekValue / 100) * (getCurrentDuration() ?? 0)
+    ? (seekValue / 100) * durationSec
     : elapsedSec;
 
   async function onSeekChange(e) {
     const frac = Number(e.currentTarget.value) / 100;
-    const duration = getCurrentDuration();
-    if (!duration) { seeking = false; return; }
-    const newPlayedAt = gameTimer() - Math.round(frac * duration * 1000);
-    currentSong.update(s => ({ ...s, played_at: newPlayedAt, paused_at: undefined }));
-    const song = get(currentSong);
-    const vehicle = await nui('getVehicle');
-    const res = await nui('server', 'play', vehicle, song.url, get(volume) / 100, newPlayedAt);
-    if (res?.error) { errorMessage.set(res.error); }
-    else if (res?.mode) { currentSong.update(s => ({ ...s, mode: res.mode })); }
+    await seekPlayback(frac);
     seeking = false;
+    tick();
   }
 </script>
 
@@ -169,26 +131,32 @@
   </div>
 
   <!-- Content -->
-  <div class="relative flex flex-col h-full px-5 pt-10 pb-8">
+  <div class="relative flex flex-col h-full px-5 pt-8 pb-6 overflow-y-auto">
 
     <!-- top bar -->
     <div class="flex items-center justify-between">
       <button
         class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
+        title="Recolher player" aria-label="Recolher player"
         on:click={() => showNowPlaying.set(false)}
       >
         <i class="fas fa-chevron-down text-lg"></i>
       </button>
+      <div class="text-center">
+        <p class="text-[10px] uppercase tracking-widest text-white/60">Reproduzindo em</p>
+        <p class="text-xs font-semibold mt-1">{modeLabel($currentSong.mode)}</p>
+      </div>
       <button
         class="w-9 h-9 flex items-center justify-center rounded-full transition-colors {showQueue ? 'bg-white/15 text-white' : 'text-white/35 hover:bg-white/10 hover:text-white/60'}"
         on:click={() => (showQueue = !showQueue)}
+        title="Próximas músicas" aria-label="Próximas músicas" aria-expanded={showQueue}
       >
         <i class="fas fa-list-music text-base"></i>
       </button>
     </div>
 
     <!-- Album art -->
-    <div class="flex-1 flex items-center justify-center py-6">
+    <div class="flex-1 flex items-center justify-center py-5 min-h-0">
       {#key $currentSong._id}
       <img
         class="w-56 h-56 rounded-2xl object-cover {$currentSong.paused_at ? '' : 'album-breathe'}"
@@ -204,18 +172,24 @@
     <div class="flex items-center justify-between mb-6">
       <div class="min-w-0 flex-1 mr-4">
         <Marquee text={$currentSong.name} class="text-2xl font-bold leading-tight" />
-        <p class="text-white/40 text-sm mt-1 truncate">{$currentSong.author}</p>
+        <p class="text-white/65 text-sm mt-1 truncate">{$currentSong.author}</p>
       </div>
       <div class="flex items-center gap-1 flex-shrink-0">
         <button
           class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
-          on:click={toggleMode}
+          title={$currentSong.mode === 'dj' ? 'Mesa DJ' : 'Alternar caixa de som e Bluetooth'}
+          aria-label="Alternar modo de reprodução"
+          disabled={$playbackBusy || $currentSong.mode === 'dj'}
+          on:click={togglePlaybackMode}
         >
           <i class="far text-xl {$currentSong.mode === 'bluetooth' ? 'text-spotify' : 'text-white/40'} fa-bluetooth"></i>
         </button>
         <button
           class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
           on:click={() => toggleLike($currentSong._id)}
+          title={isLiked ? 'Remover das curtidas' : 'Curtir música'}
+          aria-label={isLiked ? 'Remover das curtidas' : 'Curtir música'}
+          aria-pressed={isLiked}
         >
           <i class="text-xl {isLiked ? 'fas text-spotify animate-[like_500ms]' : 'far text-white/40'} fa-heart"></i>
         </button>
@@ -226,6 +200,8 @@
     <div class="mb-5">
       <input
         type="range"
+        aria-label="Posição da música"
+        disabled={$playbackBusy || !durationSec}
         min="0"
         max="100"
         class="seek-bar w-full"
@@ -235,9 +211,9 @@
         on:touchstart={() => (seeking = true)}
         on:change={onSeekChange}
       />
-      <div class="flex justify-between mt-1.5 text-xs text-white/40">
+      <div class="flex justify-between mt-1.5 text-xs text-white/65 tabular-nums">
         <span>{fmt(seekDisplaySec)}</span>
-        <span>{fmt(getCurrentDuration() ?? 0)}</span>
+        <span>{fmt(durationSec)}</span>
       </div>
     </div>
 
@@ -246,6 +222,7 @@
       <button
         class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors relative"
         on:click={toggleShuffle}
+        title="Reprodução aleatória" aria-label="Reprodução aleatória" aria-pressed={$shuffleMode}
       >
         <i class="fas fa-shuffle text-lg {$shuffleMode ? 'text-spotify' : 'text-white/50'}"></i>
         {#if $shuffleMode}<span class="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-spotify"></span>{/if}
@@ -254,13 +231,17 @@
       <button
         class="w-11 h-11 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
         on:click={skipPrev}
+        title="Música anterior" aria-label="Música anterior" disabled={$playbackBusy}
       >
         <i class="fas fa-backward-step text-2xl text-white/80"></i>
       </button>
 
       <button
         class="w-16 h-16 flex items-center justify-center rounded-full bg-white text-black hover:scale-105 active:scale-95 transition-transform shadow-lg"
-        on:click={togglePlay}
+        on:click={togglePlayback}
+        title={$currentSong.paused_at != null ? 'Reproduzir' : $currentSong.mode === 'dj' ? 'Parar' : 'Pausar'}
+        aria-label={$currentSong.paused_at != null ? 'Reproduzir' : $currentSong.mode === 'dj' ? 'Parar' : 'Pausar'}
+        disabled={$playbackBusy}
       >
         <i class="fas text-xl {$currentSong.paused_at ? 'fa-play ml-1' : 'fa-pause'}"></i>
       </button>
@@ -268,6 +249,7 @@
       <button
         class="w-11 h-11 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
         on:click={skipNext}
+        title="Próxima música" aria-label="Próxima música" disabled={$playbackBusy}
       >
         <i class="fas fa-forward-step text-2xl text-white/80"></i>
       </button>
@@ -275,6 +257,8 @@
       <button
         class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors relative"
         on:click={toggleLoop}
+        title={$loopMode === 'one' ? 'Repetir música' : $loopMode === 'all' ? 'Repetir fila' : 'Repetição desligada'}
+        aria-label={$loopMode === 'one' ? 'Repetir música' : $loopMode === 'all' ? 'Repetir fila' : 'Repetição desligada'}
       >
         {#if $loopMode === 'one'}
           <i class="fas fa-repeat-1 text-lg text-spotify"></i>
@@ -297,10 +281,11 @@
         max="100"
         class="vol-bar flex-1"
         style={volStyle}
-        bind:value={$volume}
+        value={$volume}
+        aria-label="Volume" title="Volume" disabled={$playbackBusy}
         on:change={onVolumeChange}
       />
-      <i class="fas fa-volume-high text-white/30 text-sm w-4 text-center"></i>
+      <span class="text-xs text-white/65 tabular-nums w-8 text-right">{$volume}%</span>
     </div>
   </div>
 
@@ -316,6 +301,7 @@
         <button
           class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors"
           on:click={() => (showQueue = false)}
+          title="Fechar fila" aria-label="Fechar fila"
         >
           <i class="fas fa-times text-white/40 text-sm"></i>
         </button>

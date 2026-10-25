@@ -12,7 +12,7 @@ import { playQueue } from './api.js';
 
 // ew — mescla settings recebidas do client
 function applySettings(data) {
-  settings.update(s => Object.assign(s, data));
+  if (data && typeof data === 'object' && !data.error) settings.update(s => ({ ...s, ...data }));
 }
 
 // fp — mapa action→handler (mesmos nomes do bundle)
@@ -30,7 +30,7 @@ export const fp = {
   updateSound,                                                            // fb
   setPosition: (x, y, z, interior) =>                                     // fc
     playerPos.update(p => Object.assign(p, { x, y, z, interior })),
-  bootstrap: (data) => { setGameBase(data); nui('bootstraped'); },        // fd
+  bootstrap: (data) => { setGameBase(data); nui('bootstraped').catch(() => {}); },
   getGameTimer: gameTimer,                                               // ff
   onMaxDistance: () => {                                                  // fg
     errorMessage.set('Emparelhamento encerrado: dispositivo fora de alcance.');
@@ -38,7 +38,7 @@ export const fp = {
   },
   setDJ,                                                                  // fh
   onPlayerDie: () => {                                                    // fj
-    if (get(currentSong)) { nui('server', 'stop'); currentSong.set(); }
+    if (get(currentSong)) { nui('server', 'stop').catch(() => {}); currentSong.set(); }
   },
 };
 
@@ -47,9 +47,14 @@ export { applySettings };
 
 // wire do barramento: window.onmessage despacha [action,...args] → fp[action]
 export function startMessageBus() {
-  window.onmessage = ({ data }) => {
+  const handleMessage = ({ data }) => {
     if (!Array.isArray(data)) return;
-    const action = data.shift();
-    if (action in fp) fp[action](...data);
+    const [action, ...args] = data;
+    if (!Object.prototype.hasOwnProperty.call(fp, action) || typeof fp[action] !== 'function') return;
+    Promise.resolve().then(() => fp[action](...args)).catch(() => {
+      errorMessage.set('Não foi possível concluir a ação. Tente novamente.');
+    });
   };
+  window.addEventListener('message', handleMessage);
+  return () => window.removeEventListener('message', handleMessage);
 }

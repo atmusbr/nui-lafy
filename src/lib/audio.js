@@ -19,7 +19,8 @@ export function gameTimer() {
 }
 export function setGameBase(t) { gameBase = [t, Date.now()]; } // parte de fd
 
-export function setDJ(id) { djId = id; }          // fh
+// Mesmo ID publicado em lafy:dj; zero e um ID valido, nunca um indice + 1.
+export function setDJ(id) { djId = Number.isSafeInteger(id) && id >= 0 ? id : null; }
 export function getDJ() { return djId; }
 export function setOnSongEnd(fn) { onSongEnd = fn; } // f0
 export function getCurrentTrackId() { return currentId; }
@@ -59,26 +60,37 @@ export function playSound(s) {
     }
     const el = new Audio(s.url);
     el.addEventListener('error', () => console.error('Audio Error: ' + s.id));
-    el.addEventListener('ended', () => onSongEnd?.(s), { once: true });
+    el.addEventListener('ended', () => {
+      // Uma fonte DJ pode mudar de dono mantendo o mesmo ID de mesa.
+      if (sounds[s.id] === s && s.isCurrent && currentId === s.id) onSongEnd?.(s);
+    }, { once: true });
     s.audio = el;
   }
   s.audio.volume = vol;
 }
 
 export function setSound(s) {      // f7
+  if (s.isCurrent) currentId = s.id;
+  else if (currentId === s.id) currentId = 0;
   const ex = sounds[s.id];
   if (ex) { Object.assign(ex, s); return; }
-  if (s.isCurrent) currentId = s.id;
   playSound(s);
   sounds[s.id] = s;
 }
 export function removeSound(id) {  // fa
   const s = sounds[id];
   if (s) { s.audio?.pause(); delete sounds[id]; }
+  if (currentId === id) currentId = 0;
 }
 export function updateSound(id, data) { // fb
   const s = sounds[id];
-  if (s) Object.assign(s, data);
+  if (s) {
+    Object.assign(s, data);
+    if (Object.prototype.hasOwnProperty.call(data, 'isCurrent')) {
+      if (s.isCurrent) currentId = id;
+      else if (currentId === id) currentId = 0;
+    }
+  }
 }
 export function refresh() {        // f5 — reavalia volume de todos (player se moveu)
   Object.values(sounds).forEach(playSound);

@@ -1,8 +1,11 @@
+import { existsSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-// build relativo (NUI FiveM carrega via file:// dentro do resource)
+// O manifesto é a referência do resource, mesmo quando a interface usa dist/.
+const isFiveM = existsSync(fileURLToPath(new URL("../fxmanifest.lua", import.meta.url)));
+
 export default defineConfig({
   plugins: [
     svelte({
@@ -23,8 +26,9 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "dist",
-    emptyOutDir: true,
+    outDir: isFiveM ? "../dist" : "dist",
+    // Preserva dist/build, usado pela integração com o servidor.
+    emptyOutDir: !isFiveM,
     assetsInlineLimit: 0,
     cssCodeSplit: false,
     minify: "terser",

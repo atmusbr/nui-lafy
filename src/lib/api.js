@@ -5,8 +5,9 @@ import { errorMessage, lastPlayed, settings, currentSong, volume, isMuted, likes
 
 export const loopMode    = writable(false);
 export const shuffleMode = writable(false);
+export const playbackBusy = writable(false);
 import { nui } from './nui.js';
-import { gameTimer, getDJ, setOnSongEnd, getCurrentTrackId, setCurrentTrackId } from './audio.js';
+import { gameTimer, getDJ, setOnSongEnd, getCurrentTrackId, setCurrentTrackId, removeSound } from './audio.js';
 
 export const ORIGIN = 'https://lafy.jesteriruka.dev';
 export const PROXY = 'https://proxy.jesteriruka.dev/https/lafy.jesteriruka.dev';
@@ -62,7 +63,11 @@ const songCache = {};
 async function retry(fn, n = 3) {
   let err;
   for (let i = 0; i < n; i++) {
-    try { return await fn(); } catch (e) { err = e; await new Promise(r => setTimeout(r, 3000)); }
+    try { return await fn(); } catch (e) {
+      err = e;
+      if (e.response?.status >= 400 && e.response?.status < 500) break;
+      if (i < n - 1) await new Promise(r => setTimeout(r, 3000));
+    }
   }
   throw err;
 }
@@ -70,10 +75,13 @@ async function retry(fn, n = 3) {
 // filtra explícitas/bloqueadas conforme settings (original: eL)
 export function filterSongs(list) {
   const { allowExplicit, blockedWords = [] } = get(settings);
-  return list.filter(s => {
+  const normalize = value => String(value ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const blocked = Array.isArray(blockedWords) ? blockedWords.map(normalize).filter(Boolean) : [];
+  return (Array.isArray(list) ? list : []).filter(s => {
+    if (!s || !s._id) return false;
     if (!allowExplicit && s.is_explicit) return false;
-    const hay = (s.name + ' ' + s.author).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-    return !blockedWords.some(w => hay.includes(w));
+    const hay = normalize(s.name + ' ' + s.author);
+    return !blocked.some(w => hay.includes(w));
   });
 }
 
@@ -92,7 +100,8 @@ export async function getSongs(ids) {
     return { status: 200, data: filterSongs(ids.map(id => songCache[id])) };
   }
   return http.get('playlist', { params: { songs: ids.join(',') } }).then(r => {
-    r.data.forEach(s => songCache[s._id] = s);
+    if (!Array.isArray(r.data)) throw new Error('Resposta de músicas inválida.');
+    r.data.forEach(s => { if (s?._id) songCache[s._id] = s; });
     return { ...r, data: filterSongs(r.data) };
   });
 }
@@ -106,16 +115,13 @@ export function fetchSongs(ids) {
 
 // carrega 30 músicas de uma playlist a partir de offset (original: eP)
 export function loadPlaylist(playlist, offset = 0) {
-  const ids = playlist.songs.slice(offset, offset + 30);
-  return getSongs(ids).then(res => {
-    const have = res.data.map(s => s._id);
-    const missing = ids.filter(id => !have.includes(id));
-    if (missing.length) {
-      playlist.songs = playlist.songs.filter(id => !missing.includes(id));
-      missing.forEach(id => removeLike(id, false));
-    }
-    return res;
-  });
+  const allIds = Array.isArray(playlist?.songs) ? playlist.songs : [];
+  const start = Math.max(0, Math.trunc(Number(offset) || 0));
+  const ids = allIds.slice(start, start + 30);
+  const nextOffset = Math.min(start + ids.length, allIds.length);
+  // O cursor conta IDs consultados, inclusive os ocultados pelo filtro. Ler uma
+  // playlist nunca deve apagar curtidas ou alterar sua lista persistida.
+  return getSongs(ids).then(res => ({ ...res, nextOffset, hasMore: nextOffset < allIds.length }));
 }
 
 // registra no histórico (original: eH)
@@ -138,17 +144,37 @@ export function downloadBatch(songs) {
 }
 
 // playlists CRUD
-export const createPlaylist = (body) => retry(() => http.post('playlists', body));      // eC
+// POST de criação não é repetido automaticamente: uma resposta perdida não
+// significa que o servidor deixou de criar a playlist.
+export const createPlaylist = (body) => http.post('playlists', body);
 export const deletePlaylist = (id) => retry(() => http.delete('playlists/' + id));       // eD
 
 // curtir / descurtir (original: eG / eF) — sincroniza store `likes`
-export function setLike(id, liked = true) {
+const pendingLikes = new Map();
+
+function updateLike(id, liked) {
   likes.update(arr => {
     const list = Array.isArray(arr) ? arr.slice() : [];
     if (liked) return list.includes(id) ? list : [...list, id];
     return list.filter(x => x !== id);
   });
-  return liked ? http.post('likes/' + id) : http.delete('likes/' + id);
+}
+
+export function setLike(id, liked = true) {
+  if (!id) return Promise.resolve(null);
+  if (pendingLikes.has(id)) return pendingLikes.get(id);
+  const wasLiked = Array.isArray(get(likes)) && get(likes).includes(id);
+  updateLike(id, liked);
+  const request = (liked ? http.post('likes/' + id) : http.delete('likes/' + id))
+    .catch(() => {
+      // Desfaz apenas este ID, preservando outras curtidas feitas em paralelo.
+      updateLike(id, wasLiked);
+      errorMessage.set('Não foi possível atualizar sua curtida. Tente novamente.');
+      return null;
+    })
+    .finally(() => pendingLikes.delete(id));
+  pendingLikes.set(id, request);
+  return request;
 }
 // alterna conforme estado atual no store
 export function toggleLike(song) {
@@ -169,17 +195,68 @@ let _id = null;
 let _loop = 'off'; // 'off' | 'all' | 'one'
 let _shuffle = false;
 const _history = []; // músicas já tocadas (para skipPrev)
+let queueRequest = null;
+let playbackGeneration = 0;
+let pendingSongEnd = null;
+
+function advanceEndedSong(ended) {
+  const song = get(currentSong);
+  if (!song || ended.id === 0 || ended.id !== getCurrentTrackId()) return;
+  const pending = { trackId: ended.id, songId: song._id, playedAt: song.played_at, generation: playbackGeneration };
+  if (get(playbackBusy)) pendingSongEnd = pending;
+  else finishPendingEnd(pending);
+}
+
+function finishPendingEnd(pending) {
+  const song = get(currentSong);
+  if (pending.generation !== playbackGeneration || pending.trackId !== getCurrentTrackId()
+      || song?._id !== pending.songId || song?.played_at !== pending.playedAt || song?.paused_at != null) return;
+  skipNext();
+}
+
+// Controles como volume também compartilham playbackBusy. Um ended recebido
+// durante a requisição é retomado após o unlock, salvo se houve seek/troca/pausa.
+playbackBusy.subscribe(busy => {
+  if (busy || !pendingSongEnd) return;
+  const pending = pendingSongEnd;
+  pendingSongEnd = null;
+  queueMicrotask(() => {
+    if (get(playbackBusy)) pendingSongEnd ??= pending;
+    else finishPendingEnd(pending);
+  });
+});
+
+function withQueueLock(action) {
+  if (queueRequest) return queueRequest;
+  if (get(playbackBusy)) return Promise.resolve(false);
+  playbackBusy.set(true);
+  queueRequest = Promise.resolve().then(action).catch(error => {
+    errorMessage.set(error.message || 'Não foi possível atualizar a reprodução. Tente novamente.');
+    return false;
+  }).finally(() => {
+    queueRequest = null;
+    playbackBusy.set(false);
+  });
+  return queueRequest;
+}
+
+function checkReply(reply) {
+  if (reply?.error) throw new Error(reply.error);
+  return reply;
+}
 
 function syncQueue() {
-  const display = id => _map[id] ?? _meta[id] ?? { _id: id, name: '...', author: '...', image_url: '' };
-  const slice = _queue.slice(0, 30);
+  const known = id => _map[id] ?? _meta[id] ?? songCache[id];
+  const visible = id => !known(id) || filterSongs([known(id)]).length;
+  const display = id => known(id) ?? { _id: id, name: '...', author: '...', image_url: '' };
+  const slice = _queue.filter(visible).slice(0, 30);
   queueSongs.set(slice.map(display));
 
-  const unknown = slice.filter(id => !_map[id] && !_meta[id]);
+  const unknown = slice.filter(id => !known(id));
   if (unknown.length) {
     getSongs(unknown).then(({ data }) => {
       data.forEach(s => { _meta[s._id] = s; }); // só em _meta, nunca em _map
-      queueSongs.set(_queue.slice(0, 30).map(display));
+      queueSongs.set(_queue.filter(visible).slice(0, 30).map(display));
     }).catch(() => {});
   }
 }
@@ -197,144 +274,174 @@ export function toggleShuffle() {
 
 // troca a faixa no servidor usando 'next' (ou 'play' como fallback) e atualiza currentSong
 async function _switchTo(song) {
+  if (!song?.url || !filterSongs([song]).length) throw new Error('Esta música está indisponível para reprodução.');
   const cur = get(currentSong);
-  const ok = await nui('server', 'next', song.url);
+  const ok = checkReply(await nui('server', 'next', song.url));
   if (ok) {
+    playbackGeneration++;
     currentSong.set({ ...song, mode: cur?.mode ?? 'radio', played_at: gameTimer() });
   } else {
     const vehicle = await nui('getVehicle');
-    const { mode: m, error } = await nui('server', 'play', vehicle, song.url, get(volume) / 100);
-    if (error) { errorMessage.set(error); return; }
+    const dj = getDJ();
+    const { mode: m } = checkReply(await (dj != null
+      ? nui('server', 'play_dj', dj, song.url, get(volume) / 100)
+      : nui('server', 'play', vehicle, song.url, get(volume) / 100))) || {};
+    playbackGeneration++;
     currentSong.set({ ...song, mode: m, played_at: gameTimer() });
   }
+  return true;
 }
 
 // avança para a próxima música da fila (chamável pelo botão ou pelo fim de faixa)
-export async function skipNext() {
-  const curSong = _map[_id];
+export function skipNext() {
+  return withQueueLock(async () => {
+    const curSong = _map[_id];
 
-  // repeat-one: repete a mesma música sem avançar a fila
-  if (_loop === 'one' && curSong) {
-    await _switchTo(curSong);
-    return;
-  }
-
-  if (curSong) _history.push(curSong);
-
-  if (_shuffle && _queue.length > 1) {
-    const idx = Math.floor(Math.random() * _queue.length);
-    [_queue[0], _queue[idx]] = [_queue[idx], _queue[0]];
-  }
-
-  _id = _queue.shift();
-
-  if (_loop === 'all') {
-    if (_id) {
-      _queue.push(_id);
-    } else if (_history.length) {
-      // fila esgotada: reconstrói do histórico
-      const past = _history.map(s => s._id);
-      _history.length = 0;
-      _id = past.shift();
-      _queue = past;
-      if (_id) _queue.push(_id);
+    // repeat-one: repete a mesma música sem avançar a fila
+    if (_loop === 'one' && curSong && filterSongs([curSong]).length) {
+      await _switchTo(curSong);
+      return true;
     }
-  }
 
-  if (!_id) {
-    setCurrentTrackId(0);
-    // mantém a última música visível como "parada" em vez de sumir do NowPlaying
-    currentSong.update(s => s ? { ...s, paused_at: gameTimer() } : null);
-    return;
-  }
+    // Só confirma a fila depois de o jogo aceitar a troca/parada.
+    const nextQueue = [..._queue];
+    const nextHistory = [..._history];
+    if (curSong) nextHistory.push(curSong);
 
-  // garante dados no mapa (shuffle pode sortear música não pré-baixada)
-  let next = _map[_id];
-  if (!next) {
-    try {
-      const { data } = await retry(() => downloadSong(_id));
-      _map[data._id] = data;
-      next = data;
-    } catch { return; }
-  }
+    if (_shuffle && nextQueue.length > 1) {
+      const idx = Math.floor(Math.random() * nextQueue.length);
+      [nextQueue[0], nextQueue[idx]] = [nextQueue[idx], nextQueue[0]];
+    }
 
-  if (_queue[0] && !_map[_queue[0]]) {
-    retry(() => downloadSong(_queue[0])).then(({ data }) => { _map[data._id] = data; syncQueue(); });
-  }
-  syncQueue();
-  await _switchTo(next);
+    let nextId = nextQueue.shift();
+
+    if (_loop === 'all' && !nextId && nextHistory.length) {
+        // fila esgotada: reconstrói do histórico
+        const past = [...new Set(nextHistory.map(s => s._id))];
+        nextHistory.length = 0;
+        nextId = past.shift();
+        nextQueue.push(...past);
+    }
+
+    let next;
+    while (nextId) {
+      next = _map[nextId];
+      if (!next) {
+        const { data } = await downloadSong(nextId);
+        if (!data?._id || !data.url) throw new Error('Esta música está indisponível para reprodução.');
+        _map[data._id] = data;
+        next = data;
+      }
+      if (filterSongs([next]).length) break;
+      // Apenas a fila transitória muda: a playlist e as curtidas são preservadas.
+      nextId = nextQueue.shift();
+    }
+    if (nextId && _loop === 'all') nextQueue.push(nextId);
+
+    if (!nextId) {
+      checkReply(await nui('server', 'stop'));
+      removeSound(getCurrentTrackId());
+      setCurrentTrackId(0);
+      playbackGeneration++;
+      const now = gameTimer();
+      currentSong.update(s => s ? { ...s, played_at: now, paused_at: now } : null);
+    } else {
+      await _switchTo(next);
+    }
+
+    _id = nextId;
+    _queue = nextQueue;
+    _history.splice(0, _history.length, ...nextHistory);
+    if (_queue[0] && !_map[_queue[0]]) {
+      downloadSong(_queue[0]).then(({ data }) => {
+        if (data?._id && data.url) _map[data._id] = data;
+        syncQueue();
+      }).catch(() => {}); // A próxima ação tentará resolver o stream novamente.
+    }
+    syncQueue();
+    return true;
+  });
 }
 
 // volta para a música anterior (do histórico)
-export async function skipPrev() {
-  if (!_history.length) return;
+export function skipPrev() {
+  return withQueueLock(async () => {
+    if (!_history.length) return false;
+    const prev = _history[_history.length - 1];
+    await _switchTo(prev);
 
-  // re-insere o current na frente da fila (removendo duplicata de loop, se houver)
-  if (_id) {
-    const dupIdx = _queue.lastIndexOf(_id);
-    if (dupIdx !== -1) _queue.splice(dupIdx, 1);
-    _queue.unshift(_id);
-  }
+    // re-insere o current na frente da fila (removendo duplicata de loop, se houver)
+    if (_id) {
+      const dupIdx = _queue.lastIndexOf(_id);
+      if (dupIdx !== -1) _queue.splice(dupIdx, 1);
+      _queue.unshift(_id);
+    }
 
-  const prev = _history.pop();
-  _id = prev._id;
-  _map[_id] = prev;
+    _history.pop();
+    _id = prev._id;
+    _map[_id] = prev;
 
-  syncQueue();
-  await _switchTo(prev);
+    syncQueue();
+    return true;
+  });
 }
 
 // fluxo de play (original: f2). Resolve as 2 próximas via POST download, decide
 // o modo (DJ / continuação via server/next / play|play_dj), seta a música atual,
 // e registra o callback de fim-de-música que avança a fila automaticamente.
-export async function playQueue(queue = [], loop = false) {
-  if (queue.length === 0) {
-    errorMessage.set('Não é possível tocar uma playlist vazia.');
-    return;
-  }
-  // reinicia estado de módulo para a nova fila
-  _queue = [...queue];
-  _loop = loop ? 'all' : 'off';
-  _shuffle = false;
-  _history.length = 0;
-  loopMode.set(_loop);
-  shuffleMode.set(false);
+export function playQueue(queue = [], loop = false) {
+  return withQueueLock(async () => {
+    if (!Array.isArray(queue) || queue.length === 0) {
+      errorMessage.set('Não é possível tocar uma playlist vazia.');
+      return false;
+    }
+    const nextQueue = [...new Set(queue.filter(Boolean))];
+    const { data } = await downloadBatch(nextQueue.slice(0, 2));
+    if (!Array.isArray(data)) throw new Error('Não foi possível carregar esta música.');
+    const nextMap = Object.fromEntries(data.filter(s => s?._id && s.url).map(s => [s._id, s]));
+    let song = nextMap[nextQueue[0]];
+    if (!song) throw new Error('Esta música está indisponível para reprodução.');
+    while (!filterSongs([song]).length) {
+      nextQueue.shift();
+      if (!nextQueue.length) throw new Error('Nenhuma música desta playlist está disponível para reprodução.');
+      song = nextMap[nextQueue[0]];
+      if (!song) {
+        const { data: downloaded } = await downloadSong(nextQueue[0]);
+        if (!downloaded?._id || !downloaded.url) throw new Error('Esta música está indisponível para reprodução.');
+        song = nextMap[downloaded._id] = downloaded;
+      }
+    }
+    const cur = get(currentSong);
+    let mode = 'radio';
+    const dj = getDJ();
+    if (dj != null && cur?.mode == 'dj' && checkReply(await nui('server', 'next', song.url, dj))) {
+      mode = 'dj';
+    } else if (cur != null && cur.mode !== 'dj' && dj == null && checkReply(await nui('server', 'next', song.url, false))) {
+      mode = cur.mode;
+    } else {
+      const vehicle = await nui('getVehicle');
+      const { mode: m } = checkReply(await (dj != null
+        ? nui('server', 'play_dj', dj, song.url, get(volume) / 100)
+        : nui('server', 'play', vehicle, song.url, get(volume) / 100))) || {};
+      mode = m;
+    }
+    _queue = nextQueue;
+    _id = _queue.shift();
+    _loop = loop ? 'all' : 'off';
+    if (loop) _queue.push(_id);
+    _shuffle = false;
+    _history.length = 0;
+    _map = nextMap;
+    loopMode.set(_loop);
+    shuffleMode.set(false);
+    isMuted.set(false);
+    playbackGeneration++;
+    currentSong.set({ ...song, mode, played_at: gameTimer(), paused_at: undefined });
+    seekReset.set();
+    syncQueue();
 
-  try {
-    const { data } = await downloadBatch(_queue.slice(0, 2));
-    Object.assign(_map, Object.fromEntries(data.map(s => [s._id, s])));
-  } catch (e) {
-    console.error(e.response ? 'HTTP Error: ' + e.response.status : 'Error without response');
-    errorMessage.set('Não foi possível tocar esta música, se o problema persistir, contate o suporte.');
-    return;
-  }
-  isMuted.set(false);
-  _id = _queue.shift();
-  if (_loop === 'all') _queue.push(_id);
-  const cur = get(currentSong);
-  let mode = 'radio';
-  const song = _map[_id];
-  const dj = getDJ();
-  if (dj && cur?.mode == 'dj' && (await nui('server', 'next', song.url))) {
-    mode = 'dj';
-  } else if (cur != null && !dj && (await nui('server', 'next', song.url))) {
-    mode = cur.mode;
-  } else {
-    const vehicle = await nui('getVehicle');
-    const { mode: m, error } = await (dj
-      ? await nui('server', 'play_dj', dj - 1, song.url, get(volume) / 100)
-      : await nui('server', 'play', vehicle, song.url, get(volume) / 100));
-    if (error) { errorMessage.set(error); return; }
-    mode = m;
-  }
-  currentSong.set({ ...song, mode, played_at: gameTimer(), paused_at: undefined });
-  seekReset.set();
-  syncQueue();
-
-  // f0: ao terminar a faixa atual, avança a fila via skipNext
-  setOnSongEnd(ended => {
-    const trackId = getCurrentTrackId();
-    if (trackId !== 0 && ended.id !== trackId) return;
-    skipNext();
+    // f0: ao terminar a faixa atual, avança a fila via skipNext
+    setOnSongEnd(advanceEndedSong);
+    return true;
   });
 }
